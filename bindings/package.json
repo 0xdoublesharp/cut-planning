@@ -1,0 +1,14 @@
+{
+  "name": "@0xdoublesharp/cut-planning",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "main": "./index.cjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": { "types": "./index.d.ts", "default": "./index.cjs" },
+    "./nodejs": { "types": "./index.d.ts", "default": "./nodejs.cjs" },
+    "./web": { "types": "./web.d.mts", "default": "./web.mjs" }
+  },
+  "peerDependencies": { "@0xdoublesharp/bin-packing": "*" }
+}

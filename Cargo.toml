@@ -8,6 +8,8 @@ license = "MIT"
 description = "Cut sequencing, physical saw schedules and tool-aware CNC routing for packed stock"
 
 [workspace]
+members = ["bindings"]
+default-members = ["."]
 resolver = "3"
 
 [features]

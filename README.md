@@ -35,8 +35,7 @@ chosen shop cost model. The solver is not re-run.
 - `cut_planning::two_d::cut_plan::plan_cuts(&solution, &options) -> Result<CutPlanSolution2D, CutPlanError>`
 
 **Presets:** `ChopSaw` in 1D; `TableSaw`, `PanelSaw` and `CncRouter` in 2D.
-The [generated preset costs](docs/reference.md#cutplanpresetcosts) are resolved
-by the actual planning APIs and checked before publication.
+See the [preset costs](docs/reference.md#cutplanpresetcosts).
 
 Any cost field on the options struct overrides the preset default. Pass
 `..CutPlanOptions2D::default()` to accept all preset defaults.
@@ -129,3 +128,23 @@ dependency-aware greedy orders and keeps the faster one. The job limit is
 512 operations. Layout search is bounded. Callers provide the paths and
 remain responsible for tool choice, cutter compensation, workholding and
 machine-specific output. This library emits schedules only.
+
+## Local builds
+
+Use the adjacent packing checkout with its indexed-layout API. Both packages
+are local development builds. The released packing version lacks this API.
+
+- `./scripts/check-quality.sh` tests Rust. Set `CUT_PLANNING_PROOFS` to the
+  packing proof directory in a disposable build to replay Lean certificates.
+- Set absolute `CARGO_TARGET_DIR` and `CUT_PLANNING_DIST` paths, install the
+  `wasm32-unknown-unknown` target and `wasm-bindgen-cli` matching Cargo.lock,
+  and run `./bindings/build.sh`. The output package exports the native addon,
+  `/nodejs` for Node WASM and `/web` with a default async initializer.
+- For `./scripts/check-bindings.sh`, set `TMPDIR`, `BIN_PACKING_NODE` (built
+  package directory), `BIN_PACKING_WASM` (built Node WASM file) and optionally
+  `TSC_PATH` (TypeScript compiler JS file). The script compares actual results
+  across all three targets. See [the declarations](bindings/index.d.ts).
+
+The local JavaScript package preserves `plan1dCuts`, `plan2dCuts` and
+`plan2dSawCuts`. Use `planRoute` for paths already on a sheet, `solveCnc`
+for per-part templates and `solveSaw` for material-capped saw schedules.

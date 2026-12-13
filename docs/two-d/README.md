@@ -12,13 +12,8 @@ from the placement coordinates. A guillotine-compatible layout can be expressed
 as a recursive series of full-width or full-height cuts, each partitioning the
 remaining region into two sub-rectangles. The planner:
 
-1. Tries every placement boundary as a candidate cut line (vertical or
-   horizontal). A candidate is valid if every placement lies entirely on one
-   side.
-2. Among valid candidates, prefers the axis that continues the previous cut
-   (avoiding unnecessary rotations). Defaults to vertical (rip-first) at the
-   start.
-3. Recurses on both sub-rectangles (depth-first, left/top child first).
+1. Finds an unobstructed vertical split, trying horizontal splits next.
+2. Visits the two resulting regions depth first with an explicit stack.
 
 The emitted steps are a depth-first traversal of this tree:
 

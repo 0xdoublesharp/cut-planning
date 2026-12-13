@@ -63,21 +63,4 @@ Raw measurements include effective limits, explored states, baseline counts and 
 
 ## Reproduction and coverage
 
-After building both binding packages:
-
-```sh
-node --test bindings/node/test/smoke.test.js
-node --test bindings/wasm/test/smoke.test.mjs
-node bindings/test/saw-schedules.cjs
-node bindings/test/saw-performance-node.cjs
-node bindings/test/saw-performance-browser.cjs /path/to/node_modules/playwright
-node bindings/test/saw-types.mjs
-```
-
-The last command prints a temporary TypeScript file containing contextual assignments from actual native/combined/two-d runtime values. Compile it with `tsc --strict --noEmit --lib es2022,dom --module esnext --moduleResolution bundler <printed-path>`. The check uses packaged WASM declarations, verifies shared declaration blocks remain identical, and exercises nullable ancestry fields and all operation kinds. TypeScript 6.0 was used for this run.
-
-`cargo test -p bin-packing --test saw_plan_integration --locked` exercises independent replay, initial/setup accounting, coordinate distinctions, duplicate labels, multiple stock sizes, grain locks, nonzero kerf, clipped trims, factory edges, waste, non-slicing layouts, overflow inputs, bounded backtracking, deterministic exhaustion, independently checked objective bounds, batching and larger-job quality. It includes 48 generated physical slicing layouts and an independent tiny oracle that scans integer blade positions instead of using planner candidates, including kerf, partial edge relief, waste, both machine types and all three objectives.
-
-The full repository gate is `./scripts/check-quality.sh`: formatting, TOML/text hygiene, all-target/all-feature Clippy with warnings denied, workspace tests and private-item documentation. Existing cutting integration tests and native/WASM smoke tests continue to cover legacy behavior. No package publication or Subchecker changes are part of this work.
-
-Raw run evidence is stored outside git under `/Volumes/Scratch/bin-packing/reports/release-v0.5.0-20261017/docs/two-d/saw-planner-data/`.
+For current verification run `./scripts/check-quality.sh` and `./scripts/check-bindings.sh`.
