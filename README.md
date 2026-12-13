@@ -105,29 +105,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-## CNC schedules
+## Plywood and CNC
 
-Use `two_d::cnc::plan_route` for existing paths or `two_d::cnc::solve_cnc` to
-compare packed layouts. Give each demand row a list of operations with an
-assigned tool, part-local entry and exit points, path length and prerequisite
-indices. For instance, make the perimeter depend on the pocket and drill
-operations. Part rotation also rotates the endpoints. The largest required
-tool clearance sets a minimum inter-part gap on all stocks. Larger stock gaps
-are preserved. Edge overhang is rejected.
+[The plywood example](examples/plywood.mjs) produces an offline, printable
+pass guide. Set stop travel from your machine. Pass numbers refer to pieces
+as oriented on the original sheet. The cut bound applies to those placements.
+Keep the returned inventory snapshot only when the job is accepted.
 
-The planner first caps sheet count, total waste and price at the complete
-baseline unless overridden. It scores qualifying layouts by estimated
-cutting, engagement, rapid travel and tool-change time. Rates are in stock
-units per minute and times are in seconds. Each sheet starts at the origin
-with its first tool mounted and ends at the last exit. The time estimate
-excludes sheet loading, acceleration and return to home.
-
-Within each sheet the planner finds the minimum-time order for up to 12
-operations using subset dynamic programming. For larger routes it tries two
-dependency-aware greedy orders and keeps the faster one. The job limit is
-512 operations. Layout search is bounded. Callers provide the paths and
-remain responsible for tool choice, cutter compensation, workholding and
-machine-specific output. This library emits schedules only.
+The [shared-edge example](examples/contours.mjs) compares two closed profiles
+with a shared pass. Supply compensated geometry, approved tools and dependencies.
+Use a motion profile for measured travel acceleration, sheet loading and the
+initial tool. Travel starts at the sheet origin and ends at the last exit.
+An explicit profile carries the loaded tool across sheets. Rates use stock
+units per minute and acceleration uses units per second squared.
+Only fixed paths with up to 14 operations receive an exact order certificate.
+These are schedules. Verify workholding and machine limits before generating
+controller instructions.
 
 ## Local builds
 
@@ -145,6 +138,7 @@ are local development builds. The released packing version lacks this API.
   `TSC_PATH` (TypeScript compiler JS file). The script compares actual results
   across all three targets. See [the declarations](bindings/index.d.ts).
 
-The local JavaScript package preserves `plan1dCuts`, `plan2dCuts` and
-`plan2dSawCuts`. Use `planRoute` for paths already on a sheet, `solveCnc`
-for per-part templates and `solveSaw` for material-capped saw schedules.
+Run [coverage](scripts/check-coverage.sh) and [fuzzing](scripts/check-fuzz.sh)
+with nightly Rust and LLVM tools. [Proof checks](scripts/check-proofs.sh)
+use Lean, TLAPS with Z3, Java and a local `TLA2TOOLS` jar. Set
+`CUT_PLANNING_DIST` to include the three JavaScript certificate suites.

@@ -2,9 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo fmt --all --check
+cargo fmt --manifest-path fuzz/Cargo.toml -- --check
 taplo fmt --check
 typos
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo clippy --manifest-path fuzz/Cargo.toml --locked --bins -- -D warnings
 cargo test --workspace --all-targets --all-features --locked
 cargo test --doc --all-features --locked
 cargo doc -p cut-planning --all-features --locked --no-deps --document-private-items

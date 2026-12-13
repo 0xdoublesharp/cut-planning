@@ -478,6 +478,13 @@ fn planner_certificates() {
     reject(&mut cases, &physical, "stale cabinet workpiece", |case| {
         case["solution"]["operations"][0]["workpiece"]["bounds"]["width"] = json!(5);
     });
+    if let Some(path) = std::env::var_os("CUT_PLANNING_TRACE") {
+        let mut cabinet = physical.clone();
+        cabinet["steps"] = json!(report.steps);
+        cabinet["stops"] = json!({});
+        fs::write(path, serde_json::to_vec(&cabinet).expect("serialize cut trace"))
+            .expect("write cut trace");
+    }
     cases.push(physical);
     let ply_sol = solve_2d(
         plywood.clone(),
