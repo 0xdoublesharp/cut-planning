@@ -1317,3 +1317,45 @@ fn fixed_layout_pass_bound_accounts_for_outer_margins() {
         assert_eq!(pass_lower_bound(&result.solution), result.plan.counts.cuts);
     }
 }
+
+#[test]
+fn reusable_parts_are_single_use_and_match_material_and_grain() {
+    use cut_planning::two_d::reuse::*;
+    let mut problem = strips(3, 1).problem;
+    problem.demands[0].quantity = 3;
+    let material = Material { grade: "ply A".into(), thickness: 18, grain: Grain::X };
+    let mut request = InventoryOrder {
+        material,
+        kerf: 3,
+        available: vec![],
+        next_id: 1,
+        forecast: ReuseForecast2D {
+            demands: vec![ForecastPart2D {
+                width: 300,
+                height: 600,
+                quantity: 2,
+                can_rotate: false,
+                weight: 1.,
+            }],
+        },
+    };
+    let options = WorkshopOptions::default();
+    let result = solve_with_inventory(&problem, &request, &options).expect("first order");
+    assert_eq!(result.available.len(), 1);
+    assert_eq!(result.forecast.fulfilled_counts, [1]);
+    request.available = result.available;
+    request.next_id = result.next_id;
+    let mut wrong = request.available[0].clone();
+    wrong.material.grain = Grain::Y;
+    wrong.id = 0;
+    request.available.insert(0, wrong);
+    problem.demands[0].quantity = 1;
+    problem.sheets.clear();
+    let next = solve_with_inventory(&problem, &request, &options).expect("second order");
+    assert_eq!(next.consumed, [1]);
+    assert_eq!(next.available.len(), 1);
+    assert_eq!(next.available[0].id, 0);
+    assert_eq!(next.workshop.steps.len(), 0);
+    request.available.push(request.available[1].clone());
+    assert!(solve_with_inventory(&problem, &request, &options).is_err());
+}

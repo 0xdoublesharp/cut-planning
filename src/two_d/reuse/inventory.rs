@@ -1,0 +1,163 @@
+use super::*;
+use crate::two_d::{
+    Sheet2D,
+    saw_plan::{WorkshopOptions, WorkshopPlan, solve_workshop},
+};
+use std::collections::BTreeSet;
+
+/// Grain direction in the original stock coordinate frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Grain {
+    /// No grain constraint.
+    None,
+    /// Parallel to width.
+    X,
+    /// Parallel to height.
+    Y,
+}
+
+/// Exact match required for reuse. Demand rotation permissions still apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Material {
+    /// Shop-specific material and finish code.
+    pub grade: String,
+    /// Thickness in input units.
+    pub thickness: u32,
+    /// Registered grain axis.
+    pub grain: Grain,
+}
+
+/// A single physical rectangle. Preserve the ID between jobs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Remnant {
+    /// Unique, never recycled within an inventory.
+    pub id: u32,
+    /// Original sheet properties.
+    pub material: Material,
+    /// Extent along X.
+    pub width: u32,
+    /// Extent along Y.
+    pub height: u32,
+}
+
+/// One material lot. The supplied fresh stock and demand belong to this lot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InventoryOrder {
+    /// Only matching remnants can enter this order.
+    pub material: Material,
+    /// Kerf on both fresh and recovered stock.
+    pub kerf: u32,
+    /// Available physical inventory, including unmatched lots.
+    pub available: Vec<Remnant>,
+    /// First unused ID, strictly above all existing IDs.
+    pub next_id: u32,
+    /// Optional future demand scored against newly separated drops.
+    #[serde(default)]
+    pub forecast: ReuseForecast2D,
+}
+
+/// Proposed inventory transaction. Persist only if this schedule is adopted.
+#[derive(Debug, Serialize)]
+pub struct InventoryPlan {
+    /// Selected job.
+    pub workshop: WorkshopPlan,
+    /// Combined stock list referenced by the job.
+    pub stocks: Vec<Sheet2D>,
+    /// IDs retired from the input snapshot.
+    pub consumed: Vec<u32>,
+    /// Inventory after consumption and recovery, in insertion order.
+    pub available: Vec<Remnant>,
+    /// Next unused ID.
+    pub next_id: u32,
+    /// Allocation on newly recovered pieces in the same order they were appended.
+    pub forecast: ReuseEvaluation2D,
+}
+
+/// Append single-use, zero-purchase-price stock to the fresh inventory, then
+/// recover only terminal waste from the chosen physical plan. Forecasts do
+/// not consume stock. Persist the returned snapshot atomically in the caller.
+///
+/// # Errors
+/// Rejects ambiguous IDs, incompatible kerfs, invalid forecasts or no feasible job.
+pub fn solve_with_inventory(
+    source: &TwoDProblem,
+    order: &InventoryOrder,
+    options: &WorkshopOptions,
+) -> Result<InventoryPlan, ReuseError2D> {
+    let settings = ReuseOptions2D::default();
+    validate(&order.forecast, &settings)?;
+    let mut ids = BTreeSet::new();
+    let valid = |m: &Material| m.thickness > 0 && !m.grade.trim().is_empty();
+    if !valid(&order.material)
+        || source.sheets.iter().any(|s| s.kerf != order.kerf)
+        || order.available.iter().any(|r| {
+            !ids.insert(r.id)
+                || r.id >= order.next_id
+                || !valid(&r.material)
+                || r.width == 0
+                || r.height == 0
+        })
+    {
+        return Err(ReuseError2D::InvalidOption { field: "inventory" });
+    }
+    let mut problem = source.clone();
+    let mut selected = Vec::new();
+    for r in &order.available {
+        if r.material != order.material || r.width.min(r.height) <= order.kerf.saturating_mul(2) {
+            continue;
+        }
+        if !source.demands.iter().any(|d| {
+            d.width <= r.width && d.height <= r.height
+                || d.can_rotate && d.height <= r.width && d.width <= r.height
+        }) {
+            continue;
+        }
+        selected.push(r.id);
+        problem.sheets.push(Sheet2D {
+            name: format!("R{}", r.id),
+            width: r.width,
+            height: r.height,
+            kerf: order.kerf,
+            cost: 0.,
+            quantity: Some(1),
+            edge_kerf_relief: false,
+        });
+    }
+    let workshop = solve_workshop(&problem, TwoDOptions::default(), options)?;
+    let result = &workshop.best;
+    let consumed: Vec<_> = result
+        .stock_indices
+        .iter()
+        .filter_map(|i| i.checked_sub(source.sheets.len()).map(|k| selected[k]))
+        .collect();
+    let mut available: Vec<_> =
+        order.available.iter().filter(|r| !consumed.contains(&r.id)).cloned().collect();
+    let mut next_id = order.next_id;
+    let mut drops = Vec::new();
+    for piece in result.plan.workpieces.iter().filter(|p| p.usable_offcut) {
+        let b = piece.id.bounds;
+        if b.width.min(b.height) <= order.kerf.saturating_mul(2) {
+            continue;
+        }
+        available.push(Remnant {
+            id: next_id,
+            material: order.material.clone(),
+            width: b.width,
+            height: b.height,
+        });
+        next_id = next_id
+            .checked_add(1)
+            .ok_or(ReuseError2D::InvalidOption { field: "next_id overflow" })?;
+        drops.push(RecoverableOffcut2D {
+            workpiece: piece.id,
+            stock_index: result.stock_indices[piece.id.sheet_index],
+            kerf: order.kerf,
+        });
+    }
+    let forecast = allocate(&problem, drops, &order.forecast, &settings)?;
+    Ok(InventoryPlan { workshop, stocks: problem.sheets, consumed, available, next_id, forecast })
+}
