@@ -7,6 +7,8 @@
 mod geometry;
 mod model;
 mod search;
+mod workshop;
+pub use workshop::*;
 
 pub use model::*;
 

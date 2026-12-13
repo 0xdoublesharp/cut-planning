@@ -1,0 +1,355 @@
+//! Plywood layout selection, physical staging and numbered workpiece guides.
+use super::*;
+use crate::two_d::{
+    CandidateOptions2D, TwoDOptions, TwoDProblem, TwoDSolution, lower_bound_2d, visit_2d_candidates,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::ControlFlow,
+};
+
+/// Bounds on the number of alternatives and the workspace they can occupy.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkshopOptions {
+    /// Objective and search effort per schedule. Both batching modes are considered.
+    pub saw: SawPlanOptions2D,
+    /// Total packing trials and material limits.
+    pub limits: CandidateOptions2D,
+    /// Maximum distinct layouts to schedule, 1 to 64.
+    pub max_layouts: usize,
+    /// Sheets between first and last pass, including the current sheet. One disables batching.
+    pub max_open_sheets: usize,
+    /// Separated pieces still waiting for further cuts, including the next piece to load.
+    pub max_staged_pieces: usize,
+}
+impl Default for WorkshopOptions {
+    fn default() -> Self {
+        Self {
+            saw: SawPlanOptions2D { objective: SawObjective2D::FewestCuts, ..Default::default() },
+            limits: Default::default(),
+            max_layouts: 16,
+            max_open_sheets: 2,
+            max_staged_pieces: 512,
+        }
+    }
+}
+
+/// A physical piece in the guide. Passes and sheet labels are one-based.
+#[derive(Debug, Clone, Serialize)]
+pub struct GuidePiece {
+    /// S1 is stock. 3A and 3B come from pass 3, in increasing coordinate order.
+    pub label: String,
+    /// Original coordinates for marking the piece.
+    pub id: WorkpieceId2D,
+    /// Follow this piece to its next pass, if any.
+    pub next_pass: Option<usize>,
+    /// Finished part. Use its placement index to resolve the source demand.
+    pub part: Option<PartId2D>,
+    /// Eligible to return to stock.
+    pub usable_offcut: bool,
+}
+
+/// All handling and setup operations through the next physical blade pass.
+#[derive(Debug, Clone, Serialize)]
+pub struct GuideStep {
+    /// One-based pass number.
+    pub pass: usize,
+    /// Physical cut in the complete machine schedule.
+    pub operation_id: usize,
+    /// Piece to load.
+    pub input: GuidePiece,
+    /// Jig and distance from the edge of this piece.
+    pub setup: SawSetup2D,
+    /// The previous setting stays active.
+    pub repeat_setting: bool,
+    /// New absolute orientation if a turn is needed.
+    pub rotate_to: Option<u8>,
+    /// Original-sheet edge of the piece to reference.
+    pub reference_edge: ReferenceEdge2D,
+    /// Actual blade band in sheet coordinates.
+    pub kerf_region: SawRect2D,
+    /// Pieces to label, finish, set aside or discard.
+    pub outputs: Vec<GuidePiece>,
+}
+
+/// One non-dominated material and workload combination.
+#[derive(Debug, Clone, Serialize)]
+pub struct Tradeoff {
+    /// Number of stock sheets.
+    pub sheets: usize,
+    /// Total stock price.
+    pub cost: f64,
+    /// Area including kerf.
+    pub waste: u64,
+    /// Physical passes.
+    pub cuts: usize,
+    /// Initial settings plus changes.
+    pub setups: usize,
+    /// Weighted work including turns and handling.
+    pub effort: f64,
+    /// Simultaneously active sheets.
+    pub open: usize,
+    /// Peak unfinished pieces.
+    pub staged: usize,
+}
+impl Tradeoff {
+    fn no_worse(&self, b: &Self) -> bool {
+        self.sheets <= b.sheets
+            && self.cost <= b.cost
+            && self.waste <= b.waste
+            && self.cuts <= b.cuts
+            && self.setups <= b.setups
+            && self.effort <= b.effort
+            && self.open <= b.open
+            && self.staged <= b.staged
+    }
+}
+
+/// Selected physical job and the bounds and alternatives used to explain it.
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkshopPlan {
+    /// Best replayable schedule within both material and staging limits.
+    pub best: EvaluatedSawLayout2D,
+    /// Numbered workpiece guide, in authoritative job order.
+    pub steps: Vec<GuideStep>,
+    /// Lower bound for these exact placements, before changing the layout.
+    pub pass_lower_bound: usize,
+    /// Lower bound for the whole order, independent of these placements.
+    pub sheet_lower_bound: usize,
+    /// Maximum concurrent sheets.
+    pub peak_open_sheets: usize,
+    /// Maximum unfinished pieces after a pass.
+    pub peak_staged_pieces: usize,
+    /// Nondominated alternatives among the feasible schedules scored.
+    pub frontier: Vec<Tradeoff>,
+    /// Distinct material-admissible layouts attempted.
+    pub layouts_scored: usize,
+    /// True when the visitor requested early return.
+    pub stopped: bool,
+}
+
+/// Lower bound for a valid fixed layout with one workpiece per blade pass.
+/// Each cut with parts on both sides increases occupied pieces by one.
+/// Each exposed outer margin must disappear on a separate one-sided cut.
+pub fn pass_lower_bound(solution: &TwoDSolution) -> usize {
+    solution
+        .layouts
+        .iter()
+        .map(|l| {
+            let parts = &l.placements;
+            if parts.is_empty() {
+                return 0;
+            }
+            parts.len() - 1
+                + [
+                    parts.iter().all(|p| p.x > 0),
+                    parts.iter().all(|p| p.y > 0),
+                    parts.iter().all(|p| p.x.saturating_add(p.width) < l.width),
+                    parts.iter().all(|p| p.y.saturating_add(p.height) < l.height),
+                ]
+                .into_iter()
+                .filter(|v| *v)
+                .count()
+        })
+        .sum()
+}
+
+fn cuts(plan: &SawPlan2D) -> impl Iterator<Item = &SawOperation2D> {
+    plan.operations.iter().filter(|op| matches!(op.action, SawAction2D::Cut { .. }))
+}
+
+fn staging(plan: &SawPlan2D) -> (usize, usize) {
+    let mut remaining = vec![0; plan.sheet_views.len()];
+    let mut pending = BTreeSet::new();
+    for op in cuts(plan) {
+        remaining[op.workpiece.sheet_index] += 1;
+        pending.insert(op.workpiece);
+    }
+    let mut open = BTreeSet::new();
+    let (mut peak, mut staged, mut waiting) = (0, 0, 0usize);
+    for op in cuts(plan) {
+        let sheet = op.workpiece.sheet_index;
+        open.insert(sheet);
+        peak = peak.max(open.len());
+        remaining[sheet] -= 1;
+        if remaining[sheet] == 0 {
+            open.remove(&sheet);
+        }
+        if op.depends_on.is_some() {
+            waiting -= 1;
+        }
+        if let SawAction2D::Cut { children, .. } = &op.action {
+            waiting += children.iter().filter(|c| pending.contains(c)).count();
+        }
+        staged = staged.max(waiting);
+    }
+    (peak, staged)
+}
+
+fn guide(plan: &SawPlan2D) -> Vec<GuideStep> {
+    let mut pieces: BTreeMap<_, _> = plan
+        .workpieces
+        .iter()
+        .map(|p| {
+            (
+                p.id,
+                GuidePiece {
+                    label: format!("S{}", p.id.sheet_index + 1),
+                    id: p.id,
+                    next_pass: None,
+                    part: p.finished_part,
+                    usable_offcut: p.usable_offcut,
+                },
+            )
+        })
+        .collect();
+    for (i, op) in cuts(plan).enumerate() {
+        let pass = i + 1;
+        pieces.get_mut(&op.workpiece).expect("consumed piece").next_pass = Some(pass);
+        if let SawAction2D::Cut { children, .. } = &op.action {
+            for (child, suffix) in children.iter().zip(["A", "B"]) {
+                pieces.get_mut(child).expect("cut output").label = format!("{pass}{suffix}");
+            }
+        }
+    }
+    let (mut setting, mut rotation, mut changed) = (None, None, false);
+    let mut steps = Vec::new();
+    for op in &plan.operations {
+        match &op.action {
+            SawAction2D::Handle => (),
+            SawAction2D::Rotate { quarter_turns } => rotation = Some(*quarter_turns),
+            SawAction2D::Setup { setup, .. } => {
+                setting = Some(*setup);
+                changed = true;
+            }
+            SawAction2D::Cut { children, reference_edge, kerf_region, .. } => {
+                steps.push(GuideStep {
+                    pass: steps.len() + 1,
+                    operation_id: op.id,
+                    input: pieces[&op.workpiece].clone(),
+                    setup: setting.expect("validated saw setting"),
+                    repeat_setting: !changed,
+                    rotate_to: rotation.take(),
+                    reference_edge: *reference_edge,
+                    kerf_region: *kerf_region,
+                    outputs: children.iter().map(|id| pieces[id].clone()).collect(),
+                });
+                changed = false;
+            }
+        }
+    }
+    steps
+}
+
+/// Select a complete plywood job with automatic batching.
+///
+/// # Errors
+/// Returns invalid input, planning failure or no layout within the requested limits.
+pub fn solve_workshop(
+    problem: &TwoDProblem,
+    packing: TwoDOptions,
+    options: &WorkshopOptions,
+) -> Result<WorkshopPlan, SawPlanError2D> {
+    search_workshop(problem, packing, options, |_| ControlFlow::Continue(()))
+}
+
+/// Visit the best feasible job after each scheduled layout. Break to return it.
+///
+/// # Errors
+/// Same checks as [solve_workshop].
+pub fn search_workshop(
+    problem: &TwoDProblem,
+    mut packing: TwoDOptions,
+    o: &WorkshopOptions,
+    mut progress: impl FnMut(&EvaluatedSawLayout2D) -> ControlFlow<()>,
+) -> Result<WorkshopPlan, SawPlanError2D> {
+    o.saw.validate()?;
+    if !(1..=64).contains(&o.max_layouts) || o.max_open_sheets == 0 {
+        return Err(SawPlanError2D::InvalidOption { field: "workshop limits" });
+    }
+    packing.guillotine_required = true;
+    packing.min_usable_side = o.saw.min_usable_side;
+    let (mut layouts_scored, mut stopped) = (0, false);
+    let mut best: Option<EvaluatedSawLayout2D> = None;
+    let mut failure = None;
+    let mut frontier: Vec<Tradeoff> = Vec::new();
+    visit_2d_candidates(problem, packing, &o.limits, |c| {
+        layouts_scored += 1;
+        let job = SawJob2D::from_indexed(problem, &c);
+        let s = &c.solution;
+        for batch in [false, true] {
+            if batch && (s.sheet_count < 2 || o.max_open_sheets == 1) {
+                break;
+            }
+            let options = SawPlanOptions2D { batch_across_sheets: batch, ..o.saw };
+            let plan = match plan_saw_cuts(&job, &options) {
+                Ok(plan) => plan,
+                Err(e) => {
+                    failure.get_or_insert(e);
+                    continue;
+                }
+            };
+            let (open, staged) = staging(&plan);
+            if open > o.max_open_sheets || staged > o.max_staged_pieces {
+                continue;
+            }
+            let counts = plan.counts;
+            let t = Tradeoff {
+                sheets: s.sheet_count,
+                cost: s.total_cost,
+                waste: s.total_waste_area,
+                cuts: counts.cuts,
+                setups: counts.initial_setups + counts.setup_changes,
+                effort: plan.effort_score,
+                open,
+                staged,
+            };
+            if !frontier.iter().any(|a| a.no_worse(&t)) {
+                frontier.retain(|a| !t.no_worse(a));
+                frontier.push(t);
+            }
+            if best.as_ref().is_none_or(|b| {
+                let rank = search::compare_counts(counts, b.plan.counts, &options);
+                rank.is_lt()
+                    || (rank.is_eq()
+                        && (s.is_better_than(&b.solution)
+                            || (!b.solution.is_better_than(s)
+                                && (open, staged) < staging(&b.plan))))
+            }) {
+                best = Some(EvaluatedSawLayout2D {
+                    solution: s.clone(),
+                    plan,
+                    stock_indices: c.stock_indices.clone(),
+                    demand_indices: c.demand_indices.clone(),
+                });
+            }
+        }
+        stopped = best.as_ref().is_some_and(|b| progress(b).is_break());
+        if stopped || layouts_scored >= o.max_layouts {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .map_err(SawPlanError2D::Accounting)?;
+    let best = best.ok_or_else(|| failure.unwrap_or(SawPlanError2D::NoLayout))?;
+    let (peak_open_sheets, peak_staged_pieces) = staging(&best.plan);
+    let mut unique = problem.clone();
+    for (i, s) in unique.sheets.iter_mut().enumerate() {
+        s.name = i.to_string();
+    }
+    let sheet_lower_bound = lower_bound_2d(&unique).map_err(SawPlanError2D::Accounting)?;
+    Ok(WorkshopPlan {
+        steps: guide(&best.plan),
+        pass_lower_bound: pass_lower_bound(&best.solution),
+        best,
+        sheet_lower_bound,
+        peak_open_sheets,
+        peak_staged_pieces,
+        frontier,
+        layouts_scored,
+        stopped,
+    })
+}

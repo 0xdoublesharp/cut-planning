@@ -1268,3 +1268,52 @@ fn plywood_trim_shared_margins_once() {
     }
     assert_eq!(counts, [5, 9, 9, 19, 33]);
 }
+
+#[test]
+fn workshop_obeys_staging_and_stops_on_request() {
+    let problem = strips(3, 3).problem;
+    let mut options = WorkshopOptions::default();
+    let mut calls = 0;
+    let plan = search_workshop(&problem, Default::default(), &options, |best| {
+        calls += 1;
+        assert!(best.plan.counts.cuts >= 9);
+        std::ops::ControlFlow::Break(())
+    })
+    .expect("incumbent");
+    assert!(plan.stopped);
+    assert_eq!((calls, plan.layouts_scored), (1, 1));
+    assert_eq!(plan.sheet_lower_bound, 3);
+    assert_eq!(plan.pass_lower_bound, 9);
+    assert_eq!(plan.steps.len(), 9);
+    assert_eq!(plan.steps[0].input.label, "S1");
+    assert!(!plan.steps[0].repeat_setting);
+    assert!(plan.steps[1].repeat_setting);
+    assert_eq!(plan.steps.iter().flat_map(|s| &s.outputs).filter(|o| o.part.is_some()).count(), 12);
+    assert!(!plan.frontier.is_empty());
+    options.max_open_sheets = 1;
+    let single =
+        solve_workshop(&problem, Default::default(), &options).expect("one sheet at a time");
+    assert!(!single.best.plan.batch_across_sheets);
+    assert_eq!(single.peak_open_sheets, 1);
+    options.max_open_sheets = 3;
+    let auto = solve_workshop(&problem, Default::default(), &options).expect("automatic");
+    assert!(auto.best.plan.effort_score <= single.best.plan.effort_score);
+    options.max_staged_pieces = 0;
+    assert!(matches!(
+        solve_workshop(&problem, Default::default(), &options),
+        Err(SawPlanError2D::NoLayout)
+    ));
+}
+
+#[test]
+fn fixed_layout_pass_bound_accounts_for_outer_margins() {
+    for (cols, rows) in [(4, 1), (8, 1), (4, 2), (6, 3), (8, 4)] {
+        let job = plywood(cols, rows);
+        let result = evaluate_saw_layouts(
+            &job,
+            &SawPlanOptions2D { objective: SawObjective2D::FewestCuts, ..Default::default() },
+        )
+        .expect("saw");
+        assert_eq!(pass_lower_bound(&result.solution), result.plan.counts.cuts);
+    }
+}
