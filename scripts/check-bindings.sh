@@ -9,10 +9,11 @@ node bindings/test/contract.mjs
 node examples/saw-planner.mjs native > /dev/null
 node examples/saw-planner.mjs wasm > /dev/null
 node bindings/test/saw-schedules.cjs > /dev/null
-types_dir="$CUT_PLANNING_DIST/node_modules/@0xdoublesharp"
-mkdir -p "$types_dir"
-if [[ ! -e "$types_dir/bin-packing" ]]; then ln -s "$BIN_PACKING_NODE" "$types_dir/bin-packing"; fi
 compiler=(tsc)
 if [[ -n ${TSC_PATH:-} ]]; then compiler=(node "$TSC_PATH"); fi
 "${compiler[@]}" --strict --noEmit --lib es2022,dom --module esnext --moduleResolution bundler \
   "$(node bindings/test/saw-types.mjs)" "$TMPDIR/cnc-types.mts"
+node examples/plywood.mjs > /dev/null
+node examples/contours.mjs > /dev/null
+if [[ -n ${PLAYWRIGHT_PATH:-} ]]; then node bindings/test/guide.cjs; fi
+./scripts/check-artifact.sh

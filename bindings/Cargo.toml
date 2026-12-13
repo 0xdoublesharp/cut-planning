@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 test = false
 
 [dependencies]
-cut-planning = { path = ".." }
+cut-planning = { path = "..", features = ["irregular"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 

@@ -10,5 +10,5 @@
     "./nodejs": { "types": "./index.d.ts", "default": "./nodejs.cjs" },
     "./web": { "types": "./web.d.mts", "default": "./web.mjs" }
   },
-  "peerDependencies": { "@0xdoublesharp/bin-packing": "*" }
+  "files": ["*.d.ts", "*.d.mts", "*.cjs", "*.mjs", "cut_planning_js.node", "nodejs/", "web/"]
 }

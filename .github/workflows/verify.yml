@@ -1,0 +1,50 @@
+name: Verify planner
+on:
+  workflow_dispatch:
+    inputs:
+      packing_ref:
+        description: Compatible bin-packing revision
+        required: true
+        type: string
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  library:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cut-planning
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: cut-planning
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: 0xdoublesharp/bin-packing
+          ref: ${{ inputs.packing_ref || 'a569ba4239b4623b049c939a073c889831c173ac' }}
+          path: bin-packing
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: taplo-cli,typos-cli
+      - run: |
+          rustup target add wasm32-unknown-unknown
+          version=$(awk '/^name = "wasm-bindgen"$/{getline;gsub(/"/,"",$3);print $3}' Cargo.lock)
+          cargo install --locked wasm-bindgen-cli --version "=$version"
+          npm install --global typescript@6.0.3
+      - name: Rust checks and packaged consumers
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo
+          CUT_PLANNING_DIST: ${{ runner.temp }}/package
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          ./scripts/check-quality.sh
+          ./bindings/build.sh
+          ./scripts/check-artifact.sh

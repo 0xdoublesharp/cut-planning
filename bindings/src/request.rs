@@ -2,12 +2,21 @@
 use super::two_d_input;
 
 use cut_planning::{
+    irregular::{IrregularProblem, IrregularSolution},
     one_d::{OneDProblem, OneDSolution, cut_plan as bars},
     two_d::{
         CandidateOptions2D, TwoDOptions, TwoDProblem,
-        cnc::{Machine, Operation, plan_route, solve_cnc},
+        cnc::{
+            Contour, Machine, MotionProfile, Operation, plan_contours, plan_irregular,
+            plan_profiled_route, solve_cnc_profiled,
+        },
         cut_plan as sheets,
-        saw_plan::{SawJob2D, SawPlanOptions2D, evaluate_saw_layouts, plan_saw_cuts, solve_saw},
+        reuse::{InventoryOrder, solve_with_inventory},
+        saw_plan::{
+            SawJob2D, SawPlanOptions2D, WorkshopOptions, evaluate_saw_layouts, plan_saw_cuts,
+            solve_saw, solve_workshop,
+        },
+        spacing::{Clearance2D, solve_2d_spaced},
     },
 };
 use serde::Deserialize;
@@ -34,7 +43,37 @@ enum Request {
         job: SawJob2D,
         options: SawPlanOptions2D,
     },
+    Workshop {
+        problem: TwoDProblem,
+        options: TwoDOptions,
+        workshop: WorkshopOptions,
+    },
+    Inventory {
+        problem: TwoDProblem,
+        inventory: InventoryOrder,
+        workshop: WorkshopOptions,
+    },
+    Spaced {
+        problem: TwoDProblem,
+        gaps: Vec<Clearance2D>,
+        minimum: u32,
+    },
+    Contours {
+        machine: Machine,
+        contours: Vec<Contour>,
+        profile: MotionProfile,
+    },
+    Nested {
+        problem: IrregularProblem,
+        solution: IrregularSolution,
+        machine: Machine,
+        tools: Vec<Vec<usize>>,
+        scale: u32,
+        profile: MotionProfile,
+    },
     Route {
+        #[serde(default)]
+        profile: MotionProfile,
         machine: Machine,
         operations: Vec<Operation>,
     },
@@ -45,6 +84,7 @@ enum Request {
         saw: SawPlanOptions2D,
     },
     Cnc {
+        profile: Option<MotionProfile>,
         problem: TwoDProblem,
         options: TwoDOptions,
         limits: CandidateOptions2D,
@@ -63,12 +103,29 @@ pub(super) fn dispatch(input: &str) -> Result<String, Box<dyn std::error::Error>
         }
         Request::Saw { job, options } => to_string(&plan_saw_cuts(&job, &options)?)?,
         Request::Evaluate { job, options } => to_string(&evaluate_saw_layouts(&job, &options)?)?,
-        Request::Route { machine, operations } => to_string(&plan_route(&machine, &operations)?)?,
+        Request::Workshop { problem, options, workshop } => {
+            to_string(&solve_workshop(&problem, options, &workshop)?)?
+        }
+        Request::Inventory { problem, inventory, workshop } => {
+            to_string(&solve_with_inventory(&problem, &inventory, &workshop)?)?
+        }
+        Request::Spaced { problem, gaps, minimum } => {
+            to_string(&solve_2d_spaced(&problem, &gaps, minimum)?)?
+        }
+        Request::Contours { machine, contours, profile } => {
+            to_string(&plan_contours(&machine, &contours, profile)?)?
+        }
+        Request::Nested { problem, solution, machine, tools, scale, profile } => {
+            to_string(&plan_irregular(&problem, &solution, &machine, &tools, scale, profile)?)?
+        }
+        Request::Route { machine, operations, profile } => {
+            to_string(&plan_profiled_route(&machine, &operations, profile)?)?
+        }
         Request::SolveSaw { problem, options, limits, saw } => {
             to_string(&solve_saw(&problem, options, &limits, &saw)?)?
         }
-        Request::Cnc { problem, options, limits, machine, templates } => {
-            to_string(&solve_cnc(problem, options, &limits, &machine, &templates)?)?
-        }
+        Request::Cnc { problem, options, limits, machine, templates, profile } => to_string(
+            &solve_cnc_profiled(problem, options, &limits, &machine, &templates, profile)?,
+        )?,
     })
 }

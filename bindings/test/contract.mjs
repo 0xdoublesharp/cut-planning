@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { checkPlanner } from './roundtrip.cjs';
+import { replaySawJob } from './saw-replay.cjs';
 import { strips } from '../saw-plan-smoke.cjs';
 
 const require = createRequire(import.meta.url);
@@ -43,13 +44,59 @@ for (const [runtime, solver, planner] of [
   assert.deepEqual(evaluated.plan,planner.plan2dSawCuts(job));
   const saw = planner.solveSaw(job.problem);
   assert.equal(saw.plan.counts.cuts,3);
-  const values = {plan, route, saw, evaluated};
+  const workshop = planner.solveWorkshop(job.problem);
+  const {best, steps} = workshop;
+  assert.equal(steps.length, workshop.pass_lower_bound);
+  assert.equal(steps[1].repeat_setting, true);
+  assert.equal(steps[0].input.label, 'S1');
+  replaySawJob({...job,layouts:best.solution.layouts, demand_indices:best.demand_indices, stock_indices:best.stock_indices},
+    best.plan, {objective:'fewest_cuts',batch_across_sheets:best.plan.batch_across_sheets});
+  for (const step of steps) {
+    const op = best.plan.operations[step.operation_id];
+    assert.deepEqual(op.workpiece,step.input.id);
+    assert.deepEqual(op.action.children,step.outputs.map(o=>o.id));
+    assert.equal(op.action.setting,step.setup.distance);
+    for (const child of step.outputs) if (child.next_pass != null) {
+      assert.deepEqual(steps[child.next_pass-1].input.id,child.id);
+    }
+  }
+  const inventory = planner.solveWithInventory(job.problem, {
+    material:{grade:'A',thickness:18,grain:'x'},kerf:3,available:[],next_id:1
+  });
+  assert.deepEqual(inventory.consumed,[]);
+  const spaced = planner.solveSpaced(job.problem,[{left:3,right:3}]);
+  assert.equal(spaced.solution.sheet_count,1);
+  assert.throws(()=>planner.solveSpaced(job.problem,[]));
+  assert.throws(()=>planner.solveWorkshop(job.problem,{max_layouts:0}));
+  const edge = {tools:[0,1],points:[[1,0],[9,0]],reversible:true,common_line:'one'};
+  const contours = planner.planContours(machine,[edge,edge],{mounted_tool:1,load_seconds:4,rapid_acceleration:1});
+  assert.equal(contours.saved_distance,8);
+  assert.equal(contours.paths[0].operation.tool,1);
+  assert.equal(contours.route.total_seconds,12);
+  const calibrated = planner.solveCnc(problem,machine,[paths],{},{},{load_seconds:20});
+  assert.equal(calibrated.total_seconds,plan.total_seconds+20);
+  const square = width => ({components:[{exterior:{kind:'polygon',vertices:[
+    {x:0,y:0},{x:width,y:0},{x:width,y:width},{x:0,y:width}
+  ]}}]});
+  const shape = {bins:[{name:'sheet',shape:square(30)}],demands:[{name:'part',quantity:1,shape:square(10)}]};
+  const nested = planner.planIrregular(shape,solver.solveIrregular(shape),machine,[[0]]);
+  assert.equal(nested[0].plan.paths[0].operation.distance,40);
+  const unsafe = structuredClone(workshop);
+  unsafe.best.solution.layouts[0].sheet_name='<img onerror="broken">';
+  const html = planner.renderSawGuide(unsafe, '</script><img>');
+  assert(!html.includes('<img'));
+  assert(html.includes('Keep <b>Rip fence'));
+  const values = {plan, route, saw, evaluated, workshop, inventory, spaced, contours, calibrated, nested};
   if (expected) assert.deepEqual(values, expected);
   else expected = values;
   console.log(runtime, 'planner contract passed');
 }
+const declarations = await readFile(join(root,'index.d.ts'),'utf8');
+const names = [...declarations.matchAll(/export (?:declare )?function (\w+)\(/g)].map(m=>m[1]).sort();
+assert.deepEqual(Object.keys(require(root)).sort(),names);
+assert.deepEqual(Object.keys(web).filter(k=>k!=='default').sort(),names);
 let source = "import type * as API from " + JSON.stringify(join(root, 'web.mjs')) + ";\n";
-for (const [name, type] of Object.entries({plan:'JobPlan',route:'Route',saw:'EvaluatedSawLayout2D'})) {
+for (const [name, type] of Object.entries({plan:'JobPlan',route:'Route',saw:'EvaluatedSawLayout2D', workshop:'WorkshopPlan', inventory:'InventoryPlan',  contours:'ContourPlan',nested:'NestedSheet[]'})) {
   source += 'const ' + name + ': API.' + type + ' = ' + JSON.stringify(expected[name]) + ';\n';
 }
 await writeFile(join(tmpdir(), 'cnc-types.mts'),source);

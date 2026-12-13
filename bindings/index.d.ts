@@ -1,4 +1,4 @@
-import type { OneDProblem, OneDSolution, TwoDProblem, TwoDSolution, Placement2D, TwoDOptions, CandidateOptions2D, IndexedSolution2D } from '@0xdoublesharp/bin-packing'
+import type { OneDProblem, OneDSolution, Sheet2D, IrregularProblem, IrregularSolution, TwoDProblem, TwoDSolution, Placement2D, TwoDOptions, CandidateOptions2D, IndexedSolution2D } from '@0xdoublesharp/bin-packing'
 // ---------------------------------------------------------------------------
 // Cut planning
 // ---------------------------------------------------------------------------
@@ -241,8 +241,113 @@ export interface JobPlan {
   total_seconds: number;
   candidates_scored: number;
 }
-export function planRoute(machine: Machine, operations: Operation[]): Route;
+export function planRoute(machine: Machine, operations: Operation[], profile?: MotionProfile | null): Route;
 export function solveCnc(problem: TwoDProblem, machine: Machine, templates: Operation[][],
-  options?: TwoDOptions | null, limits?: CandidateOptions2D | null): JobPlan;
+  options?: TwoDOptions | null, limits?: CandidateOptions2D | null, profile?: MotionProfile | null): JobPlan;
 export function solveSaw(problem: TwoDProblem, saw?: SawPlanOptions2D | null,
   options?: TwoDOptions | null, limits?: CandidateOptions2D | null): EvaluatedSawLayout2D;
+
+export interface Clearance2D { left?: number; right?: number; top?: number; bottom?: number }
+export function solveSpaced(problem: TwoDProblem, gaps: Clearance2D[], minimum?: number): IndexedSolution2D | null;
+export interface MotionProfile {
+  rapid_acceleration?: number | null;
+  load_seconds?: number;
+  mounted_tool?: number | null;
+}
+export interface Contour {
+  points: [number, number][];
+  closed?: boolean;
+  reversible?: boolean;
+  tools: number[];
+  after?: number[];
+  common_line?: string | null;
+}
+export interface PlannedPath {
+  sources: number[];
+  points: [number, number][];
+  operation: Required<Operation>;
+}
+export interface ContourPlan { paths: PlannedPath[]; route: Route; saved_distance: number }
+export function planContours(machine: Machine, contours: Contour[], profile?: MotionProfile | null): ContourPlan;
+export interface NestedSheet { plan: ContourPlan; placement_indices: number[] }
+export function planIrregular(problem: IrregularProblem, solution: IrregularSolution, machine: Machine,
+  tools: number[][], scale?: number, profile?: MotionProfile | null): NestedSheet[];
+
+export interface WorkshopOptions {
+  saw?: SawPlanOptions2D;
+  stops?: { rip_fence?: number | null; crosscut_stop?: number | null; panel_stop?: number | null };
+  limits?: CandidateOptions2D;
+  max_layouts?: number;
+  max_open_sheets?: number;
+  max_staged_pieces?: number;
+}
+export interface GuidePiece {
+  label: string;
+  id: WorkpieceId2D;
+  next_pass: number | null;
+  part: PartId2D | null;
+  usable_offcut: boolean;
+}
+export interface GuideStep {
+  pass: number;
+  operation_id: number;
+  input: GuidePiece;
+  setup: SawSetup2D;
+  repeat_setting: boolean;
+  rotate_to: number | null;
+  reference_edge: ReferenceEdge2D;
+  kerf_region: SawRect2D;
+  outputs: GuidePiece[];
+}
+export interface Tradeoff {
+  sheets: number;
+  cost: number;
+  waste: number;
+  cuts: number;
+  setups: number;
+  effort: number;
+  open: number;
+  staged: number;
+}
+export interface WorkshopPlan {
+  best: EvaluatedSawLayout2D;
+  steps: GuideStep[];
+  pass_lower_bound: number;
+  sheet_lower_bound: number;
+  peak_open_sheets: number;
+  peak_staged_pieces: number;
+  frontier: Tradeoff[];
+  layouts_scored: number;
+  stopped: boolean;
+}
+export function solveWorkshop(problem: TwoDProblem, workshop?: WorkshopOptions | null,
+  options?: TwoDOptions | null): WorkshopPlan;
+export function renderSawGuide(job: WorkshopPlan, unit?: string): string;
+export interface Material { grade: string; thickness: number; grain: 'none' | 'x' | 'y' }
+export interface Remnant { id: number; material: Material; width: number; height: number }
+export interface ForecastPart2D {
+  width: number; height: number; quantity: number; can_rotate: boolean; weight: number;
+}
+export interface InventoryOrder {
+  material: Material;
+  kerf: number;
+  available: Remnant[];
+  next_id: number;
+  forecast?: { demands: ForecastPart2D[] };
+}
+export interface InventoryPlan {
+  workshop: WorkshopPlan;
+  stocks: Sheet2D[];
+  consumed: number[];
+  available: Remnant[];
+  next_id: number;
+  forecast: {
+    weighted_fulfillment: number;
+    fulfilled_counts: number[];
+    offcuts: {workpiece: WorkpieceId2D; stock_index: number; kerf: number}[];
+    placements: {forecast_index: number; offcut_index: number; bounds: SawRect2D; rotated: boolean}[];
+    evaluation_truncated: boolean;
+  };
+}
+export function solveWithInventory(problem: TwoDProblem, inventory: InventoryOrder,
+  workshop?: WorkshopOptions | null): InventoryPlan;

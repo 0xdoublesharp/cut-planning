@@ -36,13 +36,29 @@ function createPlanner(planJson) {
   function solveSaw(problem, saw, options, limits) {
     return call({ solve_saw: { problem, options: options ?? {}, limits: limits ?? {}, saw: saw ?? {} } });
   }
-  function planRoute(machine, operations) {
-    return call({ route: { machine, operations } });
+  function solveWorkshop(problem, workshop, options) {
+    return call({ workshop: {problem, workshop: workshop ?? {}, options: options ?? {}} });
   }
-  function solveCnc(problem, machine, templates, options, limits) {
-    return call({ cnc: { problem, machine, templates, options: options ?? {}, limits: limits ?? {} } });
+  function solveWithInventory(problem, inventory, workshop) {
+    return call({ inventory: {problem, inventory, workshop: workshop ?? {}} });
+  }
+  function solveSpaced(problem, gaps, minimum = 0) {
+    return call({ spaced: {problem, gaps, minimum} });
+  }
+  function planContours(machine, contours, profile) {
+    return call({ contours: {machine, contours, profile: profile ?? {}} });
+  }
+  function planIrregular(problem, solution, machine, tools, scale = 1, profile) {
+    return call({ nested: {problem, solution, machine, tools, scale, profile: profile ?? {}} });
+  }
+  function planRoute(machine, operations, profile) {
+    return call({ route: { machine, operations, profile: profile ?? {} } });
+  }
+  function solveCnc(problem, machine, templates, options, limits, profile) {
+    return call({ cnc: { problem, machine, templates, profile, options: options ?? {}, limits: limits ?? {} } });
   }
   return {
+    solveWorkshop, renderSawGuide: makeSawGuide, solveWithInventory, solveSpaced, planContours, planIrregular,
     plan1dCuts, plan2dCuts, plan2dSawCuts, evaluateSawLayouts, solveSaw, planRoute, solveCnc,
     plan1d_cuts: plan1dCuts, plan2d_cuts: plan2dCuts,
   };

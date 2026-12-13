@@ -26,22 +26,26 @@ for target in nodejs web; do
   "${WASM_BINDGEN:-wasm-bindgen}" --target "$target" --out-dir "$out/$target" --out-name planner \
     "$CARGO_TARGET_DIR/wasm32-unknown-unknown/$profile/cut_planning_js.wasm"
 done
-cp bindings/{package.json,index.d.ts} LICENSE "$out/"
+cp bindings/package.json LICENSE "$out/"
+# The planner embeds its packing kernel. Bundle the matching declarations too.
+cp ../bin-packing/bindings/node/wrapper.d.ts "$out/packing.d.ts"
+sed 's|@0xdoublesharp/bin-packing|./packing.js|g' bindings/index.d.ts > "$out/index.d.ts"
 for name in index nodejs; do
   entry='./cut_planning_js.node'
   if [[ $name == nodejs ]]; then entry='./nodejs/planner.js'; fi
   {
-    cat bindings/api.js
+    cat bindings/{api,guide}.js
     echo "module.exports = createPlanner(require('$entry').planJson);"
   } > "$out/$name.cjs"
 done
 echo '{"type":"module"}' > "$out/web/package.json"
 {
-  cat bindings/api.js
+  cat bindings/{api,guide}.js
   cat <<'JS'
 import init, { planJson } from './web/planner.js';
 export default init;
 export const {
+  solveWorkshop, renderSawGuide, solveWithInventory, solveSpaced, planContours, planIrregular,
   plan1dCuts, plan2dCuts, plan2dSawCuts, evaluateSawLayouts, solveSaw, planRoute, solveCnc,
   plan1d_cuts, plan2d_cuts,
 } = createPlanner(planJson);
