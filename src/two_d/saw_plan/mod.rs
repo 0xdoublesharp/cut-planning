@@ -136,17 +136,15 @@ pub fn solve_saw(
     options.validate()?;
     packing.guillotine_required = true;
     packing.min_usable_side = options.min_usable_side;
-    let candidates =
-        super::solve_2d_candidates(problem, packing, limits).map_err(SawPlanError2D::Accounting)?;
     let mut best: Option<EvaluatedSawLayout2D> = None;
     let mut failure = None;
-    for candidate in candidates {
+    super::visit_2d_candidates(problem, packing, limits, |candidate| {
         let job = SawJob2D::from_indexed(problem, &candidate);
         let plan = match plan_saw_cuts(&job, options) {
             Ok(plan) => plan,
             Err(error) => {
                 failure.get_or_insert(error);
-                continue;
+                return std::ops::ControlFlow::Continue(());
             }
         };
         if best.as_ref().is_none_or(|b| {
@@ -160,6 +158,8 @@ pub fn solve_saw(
                 demand_indices: candidate.demand_indices,
             });
         }
-    }
+        std::ops::ControlFlow::Continue(())
+    })
+    .map_err(SawPlanError2D::Accounting)?;
     best.ok_or_else(|| failure.unwrap_or(SawPlanError2D::NoLayout))
 }

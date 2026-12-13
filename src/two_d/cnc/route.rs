@@ -25,18 +25,21 @@ fn exact(machine: &Timing, ops: &[Operation]) -> Result<Vec<usize>, CncError> {
             costs[(1 << i) * n + i] = transition(machine, None, op);
         }
     }
+    // An edge recurs in many subsets. Evaluate its travel profile only once.
+    let links: Vec<Vec<f64>> =
+        ops.iter().map(|p| ops.iter().map(|q| transition(machine, Some(p), q)).collect()).collect();
     for mask in 1..size {
-        for (i, op) in ops.iter().enumerate() {
+        for (i, row) in links.iter().enumerate() {
             let cost = costs[mask * n + i];
             if !cost.is_finite() {
                 continue;
             }
-            for (j, next) in ops.iter().enumerate() {
+            for (j, &leg) in row.iter().enumerate() {
                 if mask & (1 << j) != 0 || required[j] & mask != required[j] {
                     continue;
                 }
                 let slot = (mask | (1 << j)) * n + j;
-                let candidate = cost + transition(machine, Some(op), next);
+                let candidate = cost + leg;
                 if candidate < costs[slot] {
                     costs[slot] = candidate;
                     parents[slot] = i as u8;

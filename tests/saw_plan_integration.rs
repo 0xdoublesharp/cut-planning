@@ -1359,3 +1359,36 @@ fn reusable_parts_are_single_use_and_match_material_and_grain() {
     request.available.push(request.available[1].clone());
     assert!(solve_with_inventory(&problem, &request, &options).is_err());
 }
+
+#[test]
+fn fence_reach_changes_the_reference_edge_without_increasing_passes() {
+    let problem = plywood(8, 1).problem;
+    let mut options = WorkshopOptions {
+        stops: StopLimits { rip_fence: Some(800), crosscut_stop: Some(600), panel_stop: None },
+        ..Default::default()
+    };
+    let w =
+        solve_workshop(&problem, Default::default(), &options).expect("accessible reference side");
+    assert_eq!(w.steps.len(), 9);
+    for s in &w.steps {
+        let max = match s.setup.kind {
+            SawSetupKind2D::RipFence => 800,
+            SawSetupKind2D::CrosscutStop => 600,
+            _ => unreachable!(),
+        };
+        assert!(s.setup.distance <= max);
+    }
+    let job = SawJob2D {
+        problem: problem.clone(),
+        layouts: w.best.solution.layouts.iter().map(SawLayout2D::from).collect(),
+        stock_indices: w.best.stock_indices,
+        demand_indices: w.best.demand_indices,
+    };
+    replay(&job, &w.best.plan);
+    options.saw.machine = SawMachine2D::PanelSaw;
+    options.stops.panel_stop = Some(1);
+    assert!(matches!(
+        solve_workshop(&problem, Default::default(), &options),
+        Err(SawPlanError2D::NoLayout)
+    ));
+}

@@ -9,12 +9,26 @@ use std::{
     ops::ControlFlow,
 };
 
+/// Maximum reachable setting on each accessory. None leaves it unrestricted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StopLimits {
+    /// Table-saw rip fence.
+    pub rip_fence: Option<u32>,
+    /// Independent crosscut sled stop.
+    pub crosscut_stop: Option<u32>,
+    /// Panel-saw shared stop.
+    pub panel_stop: Option<u32>,
+}
+
 /// Bounds on the number of alternatives and the workspace they can occupy.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkshopOptions {
     /// Objective and search effort per schedule. Both batching modes are considered.
     pub saw: SawPlanOptions2D,
+    /// Maximum setting on each accessory.
+    pub stops: StopLimits,
     /// Total packing trials and material limits.
     pub limits: CandidateOptions2D,
     /// Maximum distinct layouts to schedule, 1 to 64.
@@ -29,6 +43,7 @@ impl Default for WorkshopOptions {
         Self {
             saw: SawPlanOptions2D { objective: SawObjective2D::FewestCuts, ..Default::default() },
             limits: Default::default(),
+            stops: StopLimits::default(),
             max_layouts: 16,
             max_open_sheets: 2,
             max_staged_pieces: 512,
@@ -284,7 +299,9 @@ pub fn search_workshop(
                 break;
             }
             let options = SawPlanOptions2D { batch_across_sheets: batch, ..o.saw };
-            let plan = match plan_saw_cuts(&job, &options) {
+            let planned = geometry::validate(&job, &options)
+                .and_then(|()| search::plan_with_stops(&job, &options, o.stops));
+            let plan = match planned {
                 Ok(plan) => plan,
                 Err(e) => {
                     failure.get_or_insert(e);

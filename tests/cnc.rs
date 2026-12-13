@@ -371,8 +371,53 @@ fn validated_nested_polygons_cut_inner_part_before_hole_and_release() {
         })
         .collect();
     assert_eq!(order, [160, 320, 400]);
+    for (tooling, scale) in [(&tools, 0), (&[vec![1], vec![0]], 1)] {
+        assert!(
+            plan_irregular(&source, &solution, &machine(0.), tooling, scale, Default::default())
+                .is_err()
+        );
+    }
     solution.layouts[0].placements[0].x = 1000.;
     assert!(
         plan_irregular(&source, &solution, &machine(0.), &tools, 1, Default::default()).is_err()
     );
+}
+
+#[test]
+fn profiled_job_pays_for_each_load_and_keeps_the_tool_between_sheets() {
+    use cut_planning::two_d::cnc::{MotionProfile, solve_cnc_profiled};
+    let mut p = job();
+    p.sheets[0].width = 6;
+    p.sheets[0].height = 3;
+    p.sheets[0].quantity = Some(2);
+    let mut m = machine(15.);
+    m.tools[1].clearance = 0;
+    let profile =
+        MotionProfile { load_seconds: 20., mounted_tool: Some(0), rapid_acceleration: None };
+    let paths = [vec![point(0, 1)], vec![point(0, 1)]];
+    let plan =
+        solve_cnc_profiled(p, Default::default(), &Default::default(), &m, &paths, Some(profile))
+            .expect("two sheets");
+    assert_eq!(plan.sheets.len(), 2);
+    assert_eq!(plan.sheets[0].route.tool_changes, 1);
+    assert_eq!(plan.sheets[1].route.tool_changes, 0);
+    assert_eq!(plan.total_seconds, 59.);
+}
+
+#[test]
+fn invalid_contours_stop_before_any_cut() {
+    use cut_planning::two_d::cnc::{Contour, plan_contours};
+    let m = machine(1.);
+    let c = Contour { tools: vec![0], points: vec![[2, 2], [3, 3]], ..Default::default() };
+    for bad in [
+        Contour { points: vec![[3, 3], [3, 3]], ..c.clone() },
+        Contour { tools: vec![], ..c.clone() },
+        Contour { after: vec![1], ..c.clone() },
+        Contour { closed: true, ..c.clone() },
+        Contour { common_line: Some("unapproved".into()), ..c.clone() },
+    ] {
+        assert!(plan_contours(&m, &[bad], Default::default()).is_err());
+    }
+    assert!(plan_contours(&m, &vec![c; 513], Default::default()).is_err());
+    assert!(plan_contours(&m, &[], Default::default()).expect("empty").paths.is_empty());
 }

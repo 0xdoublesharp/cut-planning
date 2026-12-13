@@ -450,6 +450,15 @@ fn planner_certificates() {
     let workshop = WorkshopOptions::default();
     let report = solve_workshop(&plywood, Default::default(), &workshop).expect("cabinet workshop");
     assert_eq!(report.best.solution.sheet_count, 2);
+    let saw = cut_planning::two_d::saw_plan::solve_saw(
+        &plywood,
+        Default::default(),
+        &Default::default(),
+        &workshop.saw,
+    )
+    .expect("existing API also retries narrow edge");
+    assert_eq!(saw.solution.sheet_count, 2);
+    assert!(report.best.plan.counts.cuts <= saw.plan.counts.cuts);
     let result = report.best;
     let options =
         SawPlanOptions2D { batch_across_sheets: result.plan.batch_across_sheets, ..workshop.saw };

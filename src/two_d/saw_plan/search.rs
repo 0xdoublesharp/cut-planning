@@ -160,20 +160,36 @@ pub(super) fn compare_counts(a: SawCounts2D, b: SawCounts2D, o: &SawPlanOptions2
         .then_with(|| a.handling.cmp(&b.handling))
 }
 
-fn edges(piece: &Piece, cut: Cut) -> impl Iterator<Item = ReferenceEdge2D> {
+fn setting_distance(piece: &Piece, cut: Cut, edge: ReferenceEdge2D) -> u32 {
     let b = piece.id.bounds;
-    let k = cut.band;
-    let candidates = match cut.axis {
-        SawAxis2D::Vertical => [
-            (ReferenceEdge2D::Left, k.x > b.x),
-            (ReferenceEdge2D::Right, k.x.saturating_add(k.width) < b.x.saturating_add(b.width)),
-        ],
-        SawAxis2D::Horizontal => [
-            (ReferenceEdge2D::Top, k.y > b.y),
-            (ReferenceEdge2D::Bottom, k.y.saturating_add(k.height) < b.y.saturating_add(b.height)),
-        ],
+    let band = cut.band;
+    match edge {
+        ReferenceEdge2D::Left => band.x - b.x,
+        ReferenceEdge2D::Right => b.x.saturating_add(b.width) - band.x.saturating_add(band.width),
+        ReferenceEdge2D::Top => band.y - b.y,
+        ReferenceEdge2D::Bottom => {
+            b.y.saturating_add(b.height) - band.y.saturating_add(band.height)
+        }
+    }
+}
+
+fn edges(
+    piece: &Piece,
+    cut: Cut,
+    machine: SawMachine2D,
+    stops: StopLimits,
+) -> impl Iterator<Item = ReferenceEdge2D> {
+    let (candidates, limit) = match cut.axis {
+        SawAxis2D::Vertical => ([ReferenceEdge2D::Left, ReferenceEdge2D::Right], stops.rip_fence),
+        SawAxis2D::Horizontal => {
+            ([ReferenceEdge2D::Top, ReferenceEdge2D::Bottom], stops.crosscut_stop)
+        }
     };
-    candidates.into_iter().filter_map(|(edge, retained)| retained.then_some(edge))
+    let limit = if machine == SawMachine2D::PanelSaw { stops.panel_stop } else { limit }
+        .unwrap_or(u32::MAX);
+    candidates
+        .into_iter()
+        .filter(move |&edge| (1..=limit).contains(&setting_distance(piece, cut, edge)))
 }
 
 #[derive(Default)]
@@ -233,6 +249,7 @@ fn construct(
     job: &SawJob2D,
     o: &SawPlanOptions2D,
     common_trim: bool,
+    stops: StopLimits,
 ) -> Result<(State, usize), SawPlanError2D> {
     let mut state = start.clone();
     let mut stack: Vec<BaselineFrame> = Vec::new();
@@ -248,7 +265,7 @@ fn construct(
         }
         let mut choices = Vec::new();
         for cut in cut_candidates(job, piece) {
-            if let Some(best) = edges(piece, cut)
+            if let Some(best) = edges(piece, cut, o.machine, stops)
                 .map(|edge| (cut, edge, transition(&state, 0, cut, edge, o).counts))
                 .min_by(|a, b| compare_counts(a.2, b.2, o))
             {
@@ -351,16 +368,7 @@ fn transition(
     o: &SawPlanOptions2D,
 ) -> Transition {
     let piece = &state.ready[index];
-    let b = piece.id.bounds;
-    let band = cut.band;
-    let distance = match edge {
-        ReferenceEdge2D::Left => band.x - b.x,
-        ReferenceEdge2D::Right => b.x.saturating_add(b.width) - band.x.saturating_add(band.width),
-        ReferenceEdge2D::Top => band.y - b.y,
-        ReferenceEdge2D::Bottom => {
-            b.y.saturating_add(b.height) - band.y.saturating_add(band.height)
-        }
-    };
+    let distance = setting_distance(piece, cut, edge);
     let orientation = match edge {
         ReferenceEdge2D::Left => 0,
         ReferenceEdge2D::Top => 3,
@@ -507,6 +515,7 @@ fn schedule_baseline_tree(
     job: &SawJob2D,
     o: &SawPlanOptions2D,
     explored: &mut usize,
+    stops: StopLimits,
 ) -> Option<State> {
     if *explored == o.search.max_states {
         return None;
@@ -539,7 +548,7 @@ fn schedule_baseline_tree(
                 tree_splits.insert(piece.id, Rc::clone(&split));
                 split
             };
-            for edge in edges(piece, split.cut) {
+            for edge in edges(piece, split.cut, o.machine, stops) {
                 if *explored == o.search.max_states {
                     return None;
                 }
@@ -568,13 +577,27 @@ struct BeamMove<'a> {
 }
 
 pub(super) fn plan(job: &SawJob2D, o: &SawPlanOptions2D) -> Result<SawPlan2D, SawPlanError2D> {
+    plan_with_stops(job, o, StopLimits::default())
+}
+
+pub(super) fn plan_with_stops(
+    job: &SawJob2D,
+    o: &SawPlanOptions2D,
+    stops: StopLimits,
+) -> Result<SawPlan2D, SawPlanError2D> {
     let (start, roots) = initial(job, o);
     let mut cache = SplitCache::default();
-    let (baseline, baseline_states) = construct(&start, job, o, false)?;
+    let (baseline, baseline_states) =
+        construct(&start, job, o, false, stops).map_err(|e| match e {
+            SawPlanError2D::NonGuillotine { .. } if stops != StopLimits::default() => {
+                SawPlanError2D::NoLayout
+            }
+            other => other,
+        })?;
     let baseline_counts = baseline.counts;
     let baseline_effort_score = score(baseline_counts, o.weights);
     let mut explored_states = 0;
-    let scheduled = schedule_baseline_tree(&start, &baseline, job, o, &mut explored_states);
+    let scheduled = schedule_baseline_tree(&start, &baseline, job, o, &mut explored_states, stops);
     let mut incumbent = baseline;
     if let Some(scheduled) = scheduled
         && compare(&scheduled, &incumbent, o).is_lt()
@@ -590,11 +613,11 @@ pub(super) fn plan(job: &SawJob2D, o: &SawPlanOptions2D) -> Result<SawPlan2D, Sa
     {
         let mut options = *o;
         options.search.baseline_max_states = trim_budget.min(o.search.baseline_max_states);
-        match construct(&start, job, &options, true) {
+        match construct(&start, job, &options, true, stops) {
             Ok((trimmed, used)) => {
                 explored_states += used;
                 if let Some(grouped) =
-                    schedule_baseline_tree(&start, &trimmed, job, o, &mut explored_states)
+                    schedule_baseline_tree(&start, &trimmed, job, o, &mut explored_states, stops)
                     && compare(&grouped, &incumbent, o).is_lt()
                 {
                     incumbent = grouped;
@@ -631,7 +654,7 @@ pub(super) fn plan(job: &SawJob2D, o: &SawPlanOptions2D) -> Result<SawPlan2D, Sa
                 }
                 let splits = cached_splits(job, piece, &mut cache);
                 for split in splits.iter() {
-                    for edge in edges(piece, split.cut) {
+                    for edge in edges(piece, split.cut, o.machine, stops) {
                         if explored_states == o.search.max_states {
                             budget_exhausted = true;
                             break 'search;
