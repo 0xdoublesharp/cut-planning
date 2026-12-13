@@ -446,6 +446,30 @@ fn planner_certificates() {
             },
         ],
     };
+    use cut_planning::two_d::saw_plan::{WorkshopOptions, solve_workshop};
+    let workshop = WorkshopOptions::default();
+    let report = solve_workshop(&plywood, Default::default(), &workshop).expect("cabinet workshop");
+    assert_eq!(report.best.solution.sheet_count, 2);
+    let result = report.best;
+    let options =
+        SawPlanOptions2D { batch_across_sheets: result.plan.batch_across_sheets, ..workshop.saw };
+    let job = SawJob2D {
+        problem: plywood.clone(),
+        layouts: result.solution.layouts.iter().map(SawLayout2D::from).collect(),
+        stock_indices: result.stock_indices,
+        demand_indices: result.demand_indices,
+    };
+    assert!(result.plan.counts.cuts >= report.pass_lower_bound);
+    let physical = certificate(
+        "saw_plan",
+        "cabinet workshop",
+        &json!({"job":job,"options":options}),
+        &result.plan,
+    );
+    reject(&mut cases, &physical, "stale cabinet workpiece", |case| {
+        case["solution"]["operations"][0]["workpiece"]["bounds"]["width"] = json!(5);
+    });
+    cases.push(physical);
     let ply_sol = solve_2d(
         plywood.clone(),
         TwoDOptions { guillotine_required: true, seed: Some(7), ..Default::default() },
