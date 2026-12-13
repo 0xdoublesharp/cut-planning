@@ -1222,3 +1222,49 @@ fn legacy_saw_report_json_defaults_new_pruning_diagnostics() {
     assert_eq!(decoded.counts, plan.counts);
     assert_eq!(decoded.effort_score, plan.effort_score);
 }
+
+fn plywood(cols: u32, rows: u32) -> SawJob2D {
+    let mut job = strips(3, 1);
+    let stock = &mut job.problem.sheets[0];
+    stock.width = 2440;
+    stock.height = 1220;
+    let part = &mut job.problem.demands[0];
+    part.width = 280;
+    part.height = 285;
+    part.quantity = (cols * rows) as usize;
+    job.demand_indices[0] = vec![0; part.quantity];
+    job.layouts[0] = SawLayout2D {
+        width: 2440,
+        height: 1220,
+        placements: (0..rows)
+            .flat_map(|y| {
+                (0..cols).map(move |x| Placement2D {
+                    name: "panel".into(),
+                    x: x * 283,
+                    y: y * 288,
+                    width: 280,
+                    height: 285,
+                    rotated: false,
+                })
+            })
+            .collect(),
+    };
+    job
+}
+
+#[test]
+fn plywood_trim_shared_margins_once() {
+    let mut counts = Vec::new();
+    for (cols, rows) in [(4, 1), (8, 1), (4, 2), (6, 3), (8, 4)] {
+        let job = plywood(cols, rows);
+        let plan = plan_saw_cuts(
+            &job,
+            &SawPlanOptions2D { objective: SawObjective2D::FewestCuts, ..Default::default() },
+        )
+        .expect("plywood");
+        replay(&job, &plan);
+        // Two perpendicular margins require two waste leaves.
+        counts.push(plan.counts.cuts);
+    }
+    assert_eq!(counts, [5, 9, 9, 19, 33]);
+}

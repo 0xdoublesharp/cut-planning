@@ -206,12 +206,33 @@ struct BaselineFrame {
     next: usize,
 }
 
+fn occupied(job: &SawJob2D, piece: &Piece) -> [u32; 4] {
+    let mut bounds = [u32::MAX, u32::MAX, 0, 0];
+    for &i in &piece.parts {
+        let part = &job.layouts[piece.id.sheet_index].placements[i];
+        bounds[0] = bounds[0].min(part.x);
+        bounds[1] = bounds[1].min(part.y);
+        bounds[2] = bounds[2].max(part.x.saturating_add(part.width));
+        bounds[3] = bounds[3].max(part.y.saturating_add(part.height));
+    }
+    bounds
+}
+
+fn outer_trim(cut: Cut, [left, top, right, bottom]: [u32; 4]) -> bool {
+    let b = cut.band;
+    match cut.axis {
+        SawAxis2D::Vertical => b.x == right || b.x.saturating_add(b.width) == left,
+        SawAxis2D::Horizontal => b.y == bottom || b.y.saturating_add(b.height) == top,
+    }
+}
+
 // Iterative DFS attempts one split at a time. The opposite reference edge changes
 // effort but never geometric feasibility, so only the cheaper edge is needed here.
-fn baseline(
+fn construct(
     start: &State,
     job: &SawJob2D,
     o: &SawPlanOptions2D,
+    common_trim: bool,
 ) -> Result<(State, usize), SawPlanError2D> {
     let mut state = start.clone();
     let mut stack: Vec<BaselineFrame> = Vec::new();
@@ -235,6 +256,13 @@ fn baseline(
             }
         }
         choices.sort_by(|a, b| compare_counts(a.2, b.2, o));
+        // An outer trim shared by every descendant costs one pass here. If we
+        // separate the strips first, every strip can need the same trim again.
+        // Reuse the ordinary partitioner and backtracking for narrow margins.
+        if common_trim && piece.parts.len() > 1 {
+            let bounds = occupied(job, piece);
+            choices.sort_by_key(|(cut, _, _)| !outer_trim(*cut, bounds));
+        }
         stack.push(BaselineFrame { state, choices, next: 0 });
         loop {
             let Some(frame) = stack.last_mut() else {
@@ -542,7 +570,7 @@ struct BeamMove<'a> {
 pub(super) fn plan(job: &SawJob2D, o: &SawPlanOptions2D) -> Result<SawPlan2D, SawPlanError2D> {
     let (start, roots) = initial(job, o);
     let mut cache = SplitCache::default();
-    let (baseline, baseline_states) = baseline(&start, job, o)?;
+    let (baseline, baseline_states) = construct(&start, job, o, false)?;
     let baseline_counts = baseline.counts;
     let baseline_effort_score = score(baseline_counts, o.weights);
     let mut explored_states = 0;
@@ -552,6 +580,31 @@ pub(super) fn plan(job: &SawJob2D, o: &SawPlanOptions2D) -> Result<SawPlan2D, Sa
         && compare(&scheduled, &incumbent, o).is_lt()
     {
         incumbent = scheduled;
+    }
+    let trim_budget = (o.search.max_states - explored_states) / 3;
+    if trim_budget > 0
+        && start.ready.iter().any(|piece| {
+            let b = piece.id.bounds;
+            piece.parts.len() > 1 && occupied(job, piece) != [0, 0, b.width, b.height]
+        })
+    {
+        let mut options = *o;
+        options.search.baseline_max_states = trim_budget.min(o.search.baseline_max_states);
+        match construct(&start, job, &options, true) {
+            Ok((trimmed, used)) => {
+                explored_states += used;
+                if let Some(grouped) =
+                    schedule_baseline_tree(&start, &trimmed, job, o, &mut explored_states)
+                    && compare(&grouped, &incumbent, o).is_lt()
+                {
+                    incumbent = grouped;
+                }
+                if compare(&trimmed, &incumbent, o).is_lt() {
+                    incumbent = trimmed;
+                }
+            }
+            Err(_) => explored_states += options.search.baseline_max_states,
+        }
     }
     let mut beam = if start.ready.is_empty() { Vec::new() } else { vec![start] };
     let mut budget_exhausted = false;
