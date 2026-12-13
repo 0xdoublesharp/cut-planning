@@ -303,3 +303,8 @@ pub fn solve_cnc_profiled(
     }
     best.ok_or(CncError::NoLayout)
 }
+
+#[cfg(feature = "irregular")]
+mod nested;
+#[cfg(feature = "irregular")]
+pub use nested::*;

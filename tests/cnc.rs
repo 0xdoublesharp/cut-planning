@@ -341,3 +341,38 @@ fn tool_entry_direction_and_common_lines_follow_approvals() {
     cycle[3].after = vec![2];
     assert!(plan_contours(&m, &cycle, Default::default()).is_err());
 }
+
+#[cfg(feature = "irregular")]
+#[test]
+fn validated_nested_polygons_cut_inner_part_before_hole_and_release() {
+    use cut_planning::irregular::*;
+    use cut_planning::two_d::cnc::plan_irregular;
+    let ring = |lo: f64, hi: f64| serde_json::json!({"kind":"polygon","vertices":[{"x":lo,"y":lo},{"x":hi,"y":lo},{"x":hi,"y":hi},{"x":lo,"y":hi}]});
+    let square = |d| serde_json::json!({"components":[{"exterior":ring(0.,d)}]});
+    let source:IrregularProblem=serde_json::from_value(serde_json::json!({
+        "bins":[{"name":"sheet","shape":square(100.),"quantity":1}],
+        "demands":[{"name":"frame","shape":{"components":[{"exterior":ring(0.,100.),"holes":[ring(10.,90.)]}]},"quantity":1},
+                   {"name":"inlay","shape":square(40.),"quantity":1}]})).expect("source");
+    let mut solution = solve_irregular(source.clone(), Default::default()).expect("nest");
+    let tools = [vec![0], vec![0]];
+    let result = plan_irregular(&source, &solution, &machine(0.), &tools, 1, Default::default())
+        .expect("nested");
+    let sheet = &result[0];
+    assert_eq!(sheet.plan.route.order.len(), 3);
+    let order: Vec<_> = sheet
+        .plan
+        .route
+        .order
+        .iter()
+        .map(|&i| {
+            let path = &sheet.plan.paths[i];
+            assert_eq!(path.points.first(), path.points.last());
+            path.operation.distance as u32
+        })
+        .collect();
+    assert_eq!(order, [160, 320, 400]);
+    solution.layouts[0].placements[0].x = 1000.;
+    assert!(
+        plan_irregular(&source, &solution, &machine(0.), &tools, 1, Default::default()).is_err()
+    );
+}
