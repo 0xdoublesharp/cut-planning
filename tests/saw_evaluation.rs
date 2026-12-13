@@ -205,3 +205,17 @@ fn public_options_and_problem_boundaries_are_checked() {
         Err(SawPlanError2D::InvalidProblem(_))
     ));
 }
+
+#[test]
+fn solve_saw_preserves_indices_and_hard_material_limits() {
+    let problem = fixture().problem;
+    let run = |limits| solve_saw(&problem, Default::default(), &limits, &Default::default());
+    let result = run(Default::default()).expect("compatible schedules");
+    assert_eq!(result.solution.total_cost, 5.);
+    assert_eq!(result.demand_indices, [vec![1], vec![0]]);
+    assert_eq!(result.plan.counts.cuts, 1);
+    assert_eq!(
+        run(CandidateOptions2D { max_sheet_count: Some(1), ..Default::default() }),
+        Err(SawPlanError2D::NoLayout)
+    );
+}

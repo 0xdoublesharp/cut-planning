@@ -371,6 +371,9 @@ pub struct SawPlan2D {
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SawPlanError2D {
+    /// No complete solution was returned within the search and material limits.
+    #[error("no complete layout found within the material and search limits")]
+    NoLayout,
     /// A layout failed canonical packing validation or accounting.
     #[error("packing metrics: {0}")]
     Accounting(#[source] crate::BinPackingError),

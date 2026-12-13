@@ -142,7 +142,7 @@ fn compare(a: &State, b: &State, o: &SawPlanOptions2D) -> Ordering {
     compare_counts(a.counts, b.counts, o)
 }
 
-fn compare_counts(a: SawCounts2D, b: SawCounts2D, o: &SawPlanOptions2D) -> Ordering {
+pub(super) fn compare_counts(a: SawCounts2D, b: SawCounts2D, o: &SawPlanOptions2D) -> Ordering {
     let primary = match o.objective {
         SawObjective2D::FewestSetupChanges => {
             (a.initial_setups + a.setup_changes).cmp(&(b.initial_setups + b.setup_changes))

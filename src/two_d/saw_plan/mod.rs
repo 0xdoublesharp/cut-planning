@@ -116,3 +116,48 @@ pub fn evaluate_saw_layouts(
         demand_indices: canonical.demand_indices,
     })
 }
+
+/// Compare physical saw schedules across complete, material-capped layouts.
+/// Each candidate must pass the same checks as [plan_saw_cuts]. The configured
+/// saw objective ranks feasible jobs, with normal packing quality breaking ties.
+/// The packing search is restricted to through-cut layouts.
+///
+/// # Errors
+/// Returns input and search errors, [SawPlanError2D::NoLayout] for an empty
+/// shortlist or the first scheduling failure if all candidates are rejected.
+pub fn solve_saw(
+    problem: &super::TwoDProblem,
+    mut packing: super::TwoDOptions,
+    limits: &super::CandidateOptions2D,
+    options: &SawPlanOptions2D,
+) -> Result<EvaluatedSawLayout2D, SawPlanError2D> {
+    options.validate()?;
+    packing.guillotine_required = true;
+    packing.min_usable_side = options.min_usable_side;
+    let candidates =
+        super::solve_2d_candidates(problem, packing, limits).map_err(SawPlanError2D::Accounting)?;
+    let mut best: Option<EvaluatedSawLayout2D> = None;
+    let mut failure = None;
+    for candidate in candidates {
+        let job = SawJob2D::from_indexed(problem, &candidate);
+        let plan = match plan_saw_cuts(&job, options) {
+            Ok(plan) => plan,
+            Err(error) => {
+                failure.get_or_insert(error);
+                continue;
+            }
+        };
+        if best.as_ref().is_none_or(|b| {
+            let rank = search::compare_counts(plan.counts, b.plan.counts, options);
+            rank.is_lt() || (rank.is_eq() && candidate.solution.is_better_than(&b.solution))
+        }) {
+            best = Some(EvaluatedSawLayout2D {
+                solution: candidate.solution,
+                plan,
+                stock_indices: candidate.stock_indices,
+                demand_indices: candidate.demand_indices,
+            });
+        }
+    }
+    best.ok_or_else(|| failure.unwrap_or(SawPlanError2D::NoLayout))
+}
