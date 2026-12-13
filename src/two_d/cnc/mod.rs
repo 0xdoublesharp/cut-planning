@@ -7,7 +7,7 @@
 mod route;
 use super::{
     CandidateOptions2D, IndexedSolution2D, Placement2D, TwoDOptions, TwoDProblem,
-    solve_2d_candidates,
+    solve_2d_clearance_candidates, spacing::Clearance2D,
 };
 use serde::{Deserialize, Serialize};
 
@@ -165,8 +165,8 @@ fn validate_operations(machine: &Machine, ops: &[Operation]) -> Result<(), CncEr
 }
 
 /// Minimize travel and tool-change time for paths on one sheet.
-/// Through 12 operations the search is exact under this timing model.
-/// Larger jobs use two deterministic dependency-aware greedy routes.
+/// Through 14 operations the search is exact under this timing model.
+/// Larger jobs improve two greedy routes by relocating dependency-safe blocks.
 ///
 /// # Errors
 /// Rejects invalid timing, geometry, tool references, dependency cycles
@@ -218,15 +218,15 @@ fn schedule_layout(
 /// Rank complete layouts by estimated time, then by ordinary packing quality.
 /// Supply one nonempty operation list per demand row. A rotated placement
 /// turns the template clockwise in sheet coordinates (positive Y down).
-/// All stocks use at least the largest requested tool clearance as their
-/// inter-part gap. Existing larger gaps are preserved. The default material
-/// ceilings come from the requested solver with those gaps applied.
+/// The uniform baseline uses the largest required clearance. For mixed tools
+/// the shortlist can also include pairwise spacing, subject to the same
+/// material limits. Stock kerf is always a minimum gap.
 ///
 /// # Errors
 /// Rejects invalid paths or source rows, edge overhang, more than 512 total
 /// operations, or a search that yields no complete layout within the limits.
 pub fn solve_cnc(
-    mut problem: TwoDProblem,
+    problem: TwoDProblem,
     options: TwoDOptions,
     limits: &CandidateOptions2D,
     machine: &Machine,
@@ -237,7 +237,7 @@ pub fn solve_cnc(
         return Err(CncError::InvalidParameter("one template per demand"));
     }
     let mut count = 0usize;
-    let mut clearance = 0;
+    let mut gaps = Vec::with_capacity(templates.len());
     for (demand, ops) in problem.demands.iter().zip(templates) {
         count = count.saturating_add(demand.quantity.saturating_mul(ops.len()));
         if ops.is_empty() || count > 512 {
@@ -246,6 +246,7 @@ pub fn solve_cnc(
             ));
         }
         validate_operations(machine, ops)?;
+        let mut clearance = 0;
         for (index, op) in ops.iter().enumerate() {
             if [op.start, op.end].iter().any(|p| p[0] > demand.width || p[1] > demand.height) {
                 return Err(CncError::InvalidOperation {
@@ -255,14 +256,12 @@ pub fn solve_cnc(
             }
             clearance = clearance.max(machine.tools[op.tool].clearance);
         }
+        gaps.push(Clearance2D::uniform(clearance));
     }
-    for sheet in &mut problem.sheets {
-        if sheet.edge_kerf_relief {
-            return Err(CncError::InvalidParameter("CNC requires physical stock bounds"));
-        }
-        sheet.kerf = sheet.kerf.max(clearance);
+    if problem.sheets.iter().any(|s| s.edge_kerf_relief) {
+        return Err(CncError::InvalidParameter("CNC requires physical stock bounds"));
     }
-    let candidates = solve_2d_candidates(&problem, options, limits)?;
+    let candidates = solve_2d_clearance_candidates(&problem, options, limits, &gaps)?;
     let scored = candidates.len();
     let mut best: Option<JobPlan> = None;
     for candidate in candidates {

@@ -185,3 +185,91 @@ fn rotated_templates_use_source_rows_and_remap_dependencies() {
         .is_err()
     );
 }
+
+#[test]
+fn independent_points_do_not_force_a_greedy_detour_at_thirteen() {
+    let mut points: Vec<_> = (1..=13).map(|x| point(x, 0)).collect();
+    for (op, y) in points.iter_mut().zip([3, 7, 16, 10, 11, 18, 1, 12, 16, 6, 11, 5, 12]) {
+        op.start[1] = y;
+        op.end = op.start;
+    }
+    let result = plan_route(&machine(1.), &points).expect("route");
+    assert!(result.exact_order, "distance {}", result.rapid_distance);
+}
+
+#[test]
+fn large_contours_improve_tool_and_travel_overhead() {
+    let mut seed = 20261213u32;
+    let mut draw = |n: u32| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        ((u64::from(seed) * u64::from(n)) >> 32) as u32
+    };
+    let machine = Machine {
+        rapid_per_minute: 12000.,
+        engage_seconds: 0.,
+        change_seconds: 5.,
+        tools: vec![Tool { feed_per_minute: 500., clearance: 0 }; 3],
+    };
+    let mut overhead = 0.;
+    for n in [32, 64, 96] {
+        for _ in 0..8 {
+            let mut ops = Vec::new();
+            for i in 0..n {
+                let x = draw(2301);
+                let y = draw(1121);
+                ops.push(Operation {
+                    tool: draw(3) as usize,
+                    start: [x, y],
+                    end: [x + 45, y + 15],
+                    distance: 175.,
+                    after: if i % 4 == 3 { vec![i - 3, i - 1] } else { vec![] },
+                });
+            }
+            let route = plan_route(&machine, &ops).expect("contours");
+            overhead += route.total_seconds - route.cutting_seconds;
+            let mut done = vec![false; n];
+            for i in route.order {
+                assert!(!done[i] && ops[i].after.iter().all(|&j| done[j]));
+                done[i] = true;
+            }
+            assert!(done.into_iter().all(|x| x));
+        }
+    }
+    // Two greedy orders took 3309.00094 seconds before block relocation.
+    assert!(overhead < 3309.00094 * 0.95);
+}
+
+#[test]
+fn mixed_clearance_needs_wide_gap_only_beside_wide_parts() {
+    let mut problem = job();
+    problem.sheets[0].width = 820;
+    problem.sheets[0].height = 100;
+    problem.sheets[0].quantity = Some(1);
+    for row in &mut problem.demands {
+        row.width = 200;
+        row.height = 100;
+        row.can_rotate = false;
+    }
+    problem.demands[1].quantity = 3;
+    let mut m = machine(1.);
+    m.tools[0].clearance = 8;
+    m.tools[1].clearance = 2;
+    let plan = solve_cnc(
+        problem,
+        Default::default(),
+        &Default::default(),
+        &m,
+        &[vec![point(0, 0)], vec![point(0, 1)]],
+    )
+    .expect("job");
+    assert_eq!(plan.packing.solution.sheet_count, 1);
+    let rows = &plan.packing.demand_indices[0];
+    let parts = &plan.packing.solution.layouts[0].placements;
+    assert_eq!(parts.len(), 4);
+    for (i, a) in parts.iter().enumerate() {
+        for (j, b) in parts[..i].iter().enumerate() {
+            let gap = m.tools[rows[i]].clearance.max(m.tools[rows[j]].clearance);
+            assert!(a.x.abs_diff(b.x) >= 200 + gap);
+        }
+    }
+}

@@ -8,7 +8,7 @@ fn transition(machine: &Machine, prev: Option<&Operation>, next: &Operation) -> 
 }
 
 // Held-Karp on the open route. Cutting and engagement are constant over all
-// permutations. O(n² 2^n) time, O(n 2^n) memory, n <= 12. The state records the
+// permutations. O(n² 2^n) time, O(n 2^n) memory, n <= 14. The state records the
 // last operation, so both the exit coordinate and loaded tool are known.
 fn exact(machine: &Machine, ops: &[Operation]) -> Result<Vec<usize>, CncError> {
     let n = ops.len();
@@ -17,7 +17,7 @@ fn exact(machine: &Machine, ops: &[Operation]) -> Result<Vec<usize>, CncError> {
     }
     let size = 1usize << n;
     let mut costs = vec![f64::INFINITY; size * n];
-    let mut parents = vec![None; size * n];
+    let mut parents = vec![u8::MAX; size * n];
     let required: Vec<usize> =
         ops.iter().map(|op| op.after.iter().fold(0, |bits, i| bits | (1 << i))).collect();
     for (i, op) in ops.iter().enumerate() {
@@ -39,7 +39,7 @@ fn exact(machine: &Machine, ops: &[Operation]) -> Result<Vec<usize>, CncError> {
                 let candidate = cost + transition(machine, Some(op), next);
                 if candidate < costs[slot] {
                     costs[slot] = candidate;
-                    parents[slot] = Some(i);
+                    parents[slot] = i as u8;
                 }
             }
         }
@@ -51,7 +51,8 @@ fn exact(machine: &Machine, ops: &[Operation]) -> Result<Vec<usize>, CncError> {
     let mut order = Vec::with_capacity(n);
     while let Some(i) = last {
         order.push(i);
-        last = parents[mask * n + i];
+        let parent = parents[mask * n + i];
+        last = (parent != u8::MAX).then_some(usize::from(parent));
         mask ^= 1 << i;
     }
     if mask != 0 {
@@ -139,11 +140,89 @@ fn score(
     })
 }
 
+// Move one independent operation or a run of up to three. An insertion
+// before k preserves the DAG iff no external parent is at/after k and no
+// external child is before k. Only three directed links change per move.
+// Bound the number of O(n²) passes independently of the quality of the seed.
+fn improve(machine: &Machine, ops: &[Operation], mut best: Route) -> Result<Route, CncError> {
+    let n = ops.len();
+    let mut children = vec![Vec::new(); n];
+    for (i, op) in ops.iter().enumerate() {
+        for &p in &op.after {
+            children[p].push(i);
+        }
+    }
+    let mut links = vec![vec![0.; n + 1]; n + 1];
+    for (i, row) in links.iter_mut().enumerate() {
+        for (j, next) in ops.iter().enumerate() {
+            row[j] = transition(machine, ops.get(i), next);
+        }
+    }
+    for _ in 0..(600_000 / (n * n)).clamp(2, 64) {
+        let order = &best.order;
+        let mut pos = vec![0; n];
+        for (p, &i) in order.iter().enumerate() {
+            pos[i] = p;
+        }
+        let before = |p: usize| if p == 0 { n } else { order[p - 1] };
+        let at = |p: usize| order.get(p).copied().unwrap_or(n);
+        let mut gain = 0.;
+        let mut selected = None;
+        for first in 0..n {
+            for end in first + 1..=(first + 3).min(n) {
+                let mut lo = 0;
+                let mut hi = n;
+                for &id in &order[first..end] {
+                    for &p in &ops[id].after {
+                        if pos[p] < first {
+                            lo = lo.max(pos[p] + 1);
+                        }
+                    }
+                    for &c in &children[id] {
+                        if pos[c] >= end {
+                            hi = hi.min(pos[c]);
+                        }
+                    }
+                }
+                let (a, b, c, d) = (before(first), at(first), before(end), at(end));
+                let saving = links[a][b] + links[c][d] - links[a][d];
+                for k in (lo..first).chain(end + 1..=hi) {
+                    let (u, v) = (before(k), at(k));
+                    let delta = saving + links[u][v] - links[u][b] - links[c][v];
+                    if delta > gain {
+                        gain = delta;
+                        selected = Some((first, end, k));
+                    }
+                }
+            }
+        }
+        let Some((first, end, k)) = selected else { break };
+        let mut next = best.order.clone();
+        if k < first {
+            next[k..end].rotate_right(end - first);
+        } else {
+            next[first..k].rotate_left(end - first);
+        }
+        let candidate = score(machine, ops, next, false)?;
+        if candidate.total_seconds >= best.total_seconds {
+            break;
+        }
+        best = candidate;
+    }
+    Ok(best)
+}
+
 pub(super) fn schedule(machine: &Machine, ops: &[Operation]) -> Result<Route, CncError> {
-    if ops.len() <= 12 {
+    if ops.len() <= 14 {
         return score(machine, ops, exact(machine, ops)?, true);
     }
     let fast = score(machine, ops, greedy(machine, ops, false)?, false)?;
     let grouped = score(machine, ops, greedy(machine, ops, true)?, false)?;
+    let identical = fast.order == grouped.order;
+    let fast = improve(machine, ops, fast)?;
+    if identical {
+        return Ok(fast);
+    }
+    let grouped = improve(machine, ops, grouped)?;
     Ok(if grouped.total_seconds < fast.total_seconds { grouped } else { fast })
 }
