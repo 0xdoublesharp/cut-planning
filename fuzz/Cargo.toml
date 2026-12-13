@@ -1,0 +1,21 @@
+[package]
+name = "cut-planning-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+cut-planning = { path = "..", default-features = false, features = ["two-d"] }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "workshop"
+path = "fuzz_targets/workshop.rs"
+test = false
+doc = false
+bench = false

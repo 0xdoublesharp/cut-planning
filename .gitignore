@@ -3,3 +3,7 @@
 **/dist/
 *.node
 .DS_Store
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/coverage/
