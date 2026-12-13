@@ -2,6 +2,7 @@
 name = "cut-planning"
 version = "0.1.0"
 edition = "2024"
+publish = false
 rust-version = "1.99"
 license = "MIT"
 description = "Cut sequencing, physical saw schedules and tool-aware CNC routing for packed stock"
@@ -18,7 +19,7 @@ irregular = ["bin-packing/irregular"]
 parallel = ["bin-packing/parallel"]
 
 [dependencies]
-bin-packing = { path = "../bin-packing/crates/bin-packing", version = "0.7.0", default-features = false }
+bin-packing = { path = "../bin-packing/crates/bin-packing", default-features = false }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 

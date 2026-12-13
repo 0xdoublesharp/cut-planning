@@ -21,6 +21,7 @@ pub mod one_d {
 /// Rectangular stock, saw schedules, offcut reuse and CNC routing.
 pub mod two_d {
     pub use bin_packing::two_d::*;
+    pub mod cnc;
     pub mod cut_plan;
     pub mod reuse;
     pub mod saw_plan;

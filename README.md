@@ -105,3 +105,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+## CNC schedules
+
+Use `two_d::cnc::plan_route` for existing paths or `two_d::cnc::solve_cnc` to
+compare packed layouts. Give each demand row a list of operations with an
+assigned tool, part-local entry and exit points, path length and prerequisite
+indices. For instance, make the perimeter depend on the pocket and drill
+operations. Part rotation also rotates the endpoints. The largest required
+tool clearance sets a minimum inter-part gap on all stocks. Larger stock gaps
+are preserved. Edge overhang is rejected.
+
+The planner first caps sheet count, total waste and price at the complete
+baseline unless overridden. It scores qualifying layouts by estimated
+cutting, engagement, rapid travel and tool-change time. Rates are in stock
+units per minute and times are in seconds. Each sheet starts at the origin
+with its first tool mounted and ends at the last exit. The time estimate
+excludes sheet loading, acceleration and return to home.
+
+Within each sheet the planner finds the minimum-time order for up to 12
+operations using subset dynamic programming. For larger routes it tries two
+dependency-aware greedy orders and keeps the faster one. The job limit is
+512 operations. Layout search is bounded. Callers provide the paths and
+remain responsible for tool choice, cutter compensation, workholding and
+machine-specific output. This library emits schedules only.
