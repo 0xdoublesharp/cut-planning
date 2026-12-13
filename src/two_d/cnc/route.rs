@@ -1,16 +1,16 @@
-use super::{CncError, Machine, Operation, Route, distance};
+use super::{CncError, Operation, Route, Timing, distance};
 
-fn transition(machine: &Machine, prev: Option<&Operation>, next: &Operation) -> f64 {
-    let change = prev.is_some_and(|p| p.tool != next.tool);
+pub(super) fn transition(machine: &Timing, prev: Option<&Operation>, next: &Operation) -> f64 {
+    let change = machine.changed(prev, next);
     let from = prev.map_or([0, 0], |p| p.end);
-    distance(from, next.start) / machine.rapid_per_minute * 60.
-        + if change { machine.change_seconds } else { 0. }
+    machine.rapid(distance(from, next.start))
+        + if change { machine.machine.change_seconds } else { 0. }
 }
 
 // Held-Karp on the open route. Cutting and engagement are constant over all
 // permutations. O(n² 2^n) time, O(n 2^n) memory, n <= 14. The state records the
 // last operation, so both the exit coordinate and loaded tool are known.
-fn exact(machine: &Machine, ops: &[Operation]) -> Result<Vec<usize>, CncError> {
+fn exact(machine: &Timing, ops: &[Operation]) -> Result<Vec<usize>, CncError> {
     let n = ops.len();
     if n == 0 {
         return Ok(Vec::new());
@@ -67,7 +67,7 @@ fn exact(machine: &Machine, ops: &[Operation]) -> Result<Vec<usize>, CncError> {
 
 // O(n² + dependencies) time and O(n + dependencies) memory. Try both
 // incremental cost and grouping by the mounted tool among ready operations.
-fn greedy(machine: &Machine, ops: &[Operation], group: bool) -> Result<Vec<usize>, CncError> {
+fn greedy(machine: &Timing, ops: &[Operation], group: bool) -> Result<Vec<usize>, CncError> {
     let mut pending = Vec::with_capacity(ops.len());
     let mut children = vec![Vec::new(); ops.len()];
     for (i, op) in ops.iter().enumerate() {
@@ -84,11 +84,7 @@ fn greedy(machine: &Machine, ops: &[Operation], group: bool) -> Result<Vec<usize
             if pending[i] != 0 {
                 continue;
             }
-            let key = (
-                group && prev.is_some_and(|p| p.tool != op.tool),
-                transition(machine, prev, op),
-                i,
-            );
+            let key = (group && machine.changed(prev, op), transition(machine, prev, op), i);
             if best.is_none_or(|old| key < old) {
                 best = Some(key);
             }
@@ -104,8 +100,8 @@ fn greedy(machine: &Machine, ops: &[Operation], group: bool) -> Result<Vec<usize
     Ok(order)
 }
 
-fn score(
-    machine: &Machine,
+pub(super) fn score(
+    machine: &Timing,
     ops: &[Operation],
     order: Vec<usize>,
     exact_order: bool,
@@ -113,19 +109,27 @@ fn score(
     let mut prev: Option<&Operation> = None;
     let mut tool_changes = 0;
     let mut rapid_distance = 0.;
+    let mut rapid_seconds = 0.;
     for &i in &order {
         let op = &ops[i];
-        rapid_distance += distance(prev.map_or([0, 0], |p| p.end), op.start);
-        tool_changes += usize::from(prev.is_some_and(|p| p.tool != op.tool));
+        let travel = distance(prev.map_or([0, 0], |p| p.end), op.start);
+        rapid_distance += travel;
+        rapid_seconds += machine.rapid(travel);
+        tool_changes += usize::from(machine.changed(prev, op));
         prev = Some(op);
     }
-    let cutting_seconds: f64 =
-        ops.iter().map(|op| op.distance / machine.tools[op.tool].feed_per_minute * 60.).sum();
-    let rapid_seconds = rapid_distance / machine.rapid_per_minute * 60.;
+    let cutting_seconds: f64 = ops
+        .iter()
+        .map(|op| op.distance / machine.machine.tools[op.tool].feed_per_minute * 60.)
+        .sum();
+    if machine.profile.rapid_acceleration.is_none() {
+        rapid_seconds = machine.rapid(rapid_distance);
+    }
     let total_seconds = rapid_seconds
         + cutting_seconds
-        + machine.change_seconds * tool_changes as f64
-        + machine.engage_seconds * ops.len() as f64;
+        + machine.machine.change_seconds * tool_changes as f64
+        + machine.machine.engage_seconds * ops.len() as f64
+        + if ops.is_empty() { 0. } else { machine.profile.load_seconds };
     if !total_seconds.is_finite() {
         return Err(CncError::InvalidParameter("total time overflow"));
     }
@@ -144,7 +148,7 @@ fn score(
 // before k preserves the DAG iff no external parent is at/after k and no
 // external child is before k. Only three directed links change per move.
 // Bound the number of O(n²) passes independently of the quality of the seed.
-fn improve(machine: &Machine, ops: &[Operation], mut best: Route) -> Result<Route, CncError> {
+fn improve(machine: &Timing, ops: &[Operation], mut best: Route) -> Result<Route, CncError> {
     let n = ops.len();
     let mut children = vec![Vec::new(); n];
     for (i, op) in ops.iter().enumerate() {
@@ -212,7 +216,7 @@ fn improve(machine: &Machine, ops: &[Operation], mut best: Route) -> Result<Rout
     Ok(best)
 }
 
-pub(super) fn schedule(machine: &Machine, ops: &[Operation]) -> Result<Route, CncError> {
+pub(super) fn schedule(machine: &Timing, ops: &[Operation]) -> Result<Route, CncError> {
     if ops.len() <= 14 {
         return score(machine, ops, exact(machine, ops)?, true);
     }

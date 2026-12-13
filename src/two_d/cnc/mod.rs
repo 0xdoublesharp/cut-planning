@@ -4,12 +4,17 @@
 //! times are seconds. Operations summarize paths supplied by the caller.
 //! No controller code, stock holding or cutter compensation is inferred.
 
+mod contours;
 mod route;
+pub use contours::*;
+mod timing;
 use super::{
     CandidateOptions2D, IndexedSolution2D, Placement2D, TwoDOptions, TwoDProblem,
     solve_2d_clearance_candidates, spacing::Clearance2D,
 };
 use serde::{Deserialize, Serialize};
+use timing::Timing;
+pub use timing::*;
 
 /// Cutting parameters for one tool in the machine's tool list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -172,9 +177,7 @@ fn validate_operations(machine: &Machine, ops: &[Operation]) -> Result<(), CncEr
 /// Rejects invalid timing, geometry, tool references, dependency cycles
 /// and jobs above 512 operations.
 pub fn plan_route(machine: &Machine, ops: &[Operation]) -> Result<Route, CncError> {
-    machine.validate()?;
-    validate_operations(machine, ops)?;
-    route::schedule(machine, ops)
+    plan_profiled_route(machine, ops, MotionProfile::default())
 }
 
 fn transform(part: &Placement2D, [x, y]: [u32; 2]) -> [u32; 2] {
@@ -186,6 +189,7 @@ fn schedule_layout(
     machine: &Machine,
     templates: &[Vec<Operation>],
     packing: IndexedSolution2D,
+    mut profile: Option<MotionProfile>,
 ) -> Result<JobPlan, CncError> {
     let mut sheets = Vec::new();
     let mut total_seconds = 0.;
@@ -205,7 +209,13 @@ fn schedule_layout(
                 placement_indices.push(index);
             }
         }
-        let route = route::schedule(machine, &operations)?;
+        let route =
+            route::schedule(&Timing::new(machine, profile.unwrap_or_default())?, &operations)?;
+        if let Some(p) = &mut profile
+            && let Some(&last) = route.order.last()
+        {
+            p.mounted_tool = Some(operations[last].tool);
+        }
         total_seconds += route.total_seconds;
         sheets.push(SheetPlan { operations, placement_indices, route });
     }
@@ -232,7 +242,23 @@ pub fn solve_cnc(
     machine: &Machine,
     templates: &[Vec<Operation>],
 ) -> Result<JobPlan, CncError> {
-    machine.validate()?;
+    solve_cnc_profiled(problem, options, limits, machine, templates, None)
+}
+
+/// Rank complete jobs with measured motion and loading costs. An explicit
+/// profile carries the last tool to the next sheet. Each sheet starts at home.
+///
+/// # Errors
+/// As for [solve_cnc], including invalid timing parameters.
+pub fn solve_cnc_profiled(
+    problem: TwoDProblem,
+    options: TwoDOptions,
+    limits: &CandidateOptions2D,
+    machine: &Machine,
+    templates: &[Vec<Operation>],
+    profile: Option<MotionProfile>,
+) -> Result<JobPlan, CncError> {
+    Timing::new(machine, profile.unwrap_or_default())?;
     if templates.len() != problem.demands.len() {
         return Err(CncError::InvalidParameter("one template per demand"));
     }
@@ -265,7 +291,7 @@ pub fn solve_cnc(
     let scored = candidates.len();
     let mut best: Option<JobPlan> = None;
     for candidate in candidates {
-        let mut plan = schedule_layout(machine, templates, candidate)?;
+        let mut plan = schedule_layout(machine, templates, candidate, profile)?;
         plan.candidates_scored = scored;
         if best.as_ref().is_none_or(|b| {
             plan.total_seconds < b.total_seconds

@@ -273,3 +273,71 @@ fn mixed_clearance_needs_wide_gap_only_beside_wide_parts() {
         }
     }
 }
+
+#[test]
+fn profiled_loading_acceleration_and_mounted_tool_are_charged() {
+    use cut_planning::two_d::cnc::{MotionProfile, plan_profiled_route};
+    let profile =
+        MotionProfile { rapid_acceleration: Some(1.), load_seconds: 9., mounted_tool: Some(1) };
+    let m = machine(10.);
+    let r = plan_profiled_route(&m, &[point(4, 0)], profile).expect("timed");
+    assert_eq!((r.rapid_seconds, r.tool_changes, r.total_seconds), (5., 1, 26.));
+    let mut fast = m.clone();
+    fast.rapid_per_minute = 600.;
+    assert_eq!(
+        plan_profiled_route(&fast, &[point(4, 1)], profile).expect("short move").rapid_seconds,
+        4.
+    );
+    assert!(
+        plan_profiled_route(&m, &[], MotionProfile { rapid_acceleration: Some(0.), ..profile })
+            .is_err()
+    );
+}
+
+#[test]
+fn tool_entry_direction_and_common_lines_follow_approvals() {
+    use cut_planning::two_d::cnc::{Contour, plan_contours};
+    let m = machine(50.);
+    let lead = Contour {
+        points: vec![[10, 0], [1, 0]],
+        tools: vec![0, 1],
+        reversible: true,
+        ..Default::default()
+    };
+    let border = Contour {
+        points: vec![[30, 20], [10, 0], [30, 0]],
+        closed: true,
+        after: vec![0],
+        tools: vec![1],
+        ..Default::default()
+    };
+    let edge = Contour {
+        points: vec![[30, 0], [30, 20]],
+        tools: vec![1],
+        after: vec![1],
+        common_line: Some("kerf A".into()),
+        reversible: true,
+        ..Default::default()
+    };
+    let mut other = edge.clone();
+    other.points.reverse();
+    other.after = vec![0];
+    let paths = [lead, border, edge, other];
+    let r = plan_contours(&m, &paths, Default::default()).expect("grouped");
+    assert_eq!(r.paths.len(), 3);
+    assert_eq!(r.paths[0].operation.tool, 1);
+    assert_eq!(r.paths[0].operation.start, [1, 0]);
+    assert_eq!(r.paths[2].sources, [2, 3]);
+    assert_eq!(r.paths[2].operation.after, [0, 1]);
+    assert_eq!(r.saved_distance, 20.);
+    assert_eq!(r.route.order, [0, 1, 2]);
+    let mut bad = paths.clone();
+    bad[3].tools = vec![0];
+    assert!(plan_contours(&m, &bad, Default::default()).is_err());
+    let mut separate = paths.clone();
+    separate[3].common_line = None;
+    assert_eq!(plan_contours(&m, &separate, Default::default()).expect("separate").paths.len(), 4);
+    let mut cycle = paths;
+    cycle[3].after = vec![2];
+    assert!(plan_contours(&m, &cycle, Default::default()).is_err());
+}
