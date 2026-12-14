@@ -99,6 +99,27 @@ fn bounded_greedy_is_deterministic_and_checks_cycles() {
 }
 
 #[test]
+fn forced_routes_handle_forward_dependencies_late_forks_and_cycles() {
+    let m = machine(10.);
+    let mut ops = (0..512).rev().map(|x| point(x, 0)).collect::<Vec<_>>();
+    for (i, op) in ops.iter_mut().enumerate().take(511) {
+        op.after.push(i + 1);
+    }
+    let chain = plan_route(&m, &ops).expect("forced order");
+    assert_eq!(chain.order, (0..512).rev().collect::<Vec<_>>());
+    assert_eq!(chain.rapid_distance, 511.);
+
+    // Release both final operations together. Their indices break the tie.
+    ops[0].after = vec![2];
+    ops[0].start = [510, 0];
+    ops[0].end = [510, 0];
+    let fork = plan_route(&m, &ops).expect("two possible orders");
+    assert_eq!(&fork.order[510..], &[0, 1]);
+    ops[2].after.push(0);
+    assert_eq!(plan_route(&m, &ops), Err(CncError::Cycle));
+}
+
+#[test]
 fn invalid_parameters_do_not_produce_a_partial_route() {
     let m = machine(1.);
     for op in [

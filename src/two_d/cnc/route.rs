@@ -106,39 +106,50 @@ fn exact(machine: &Timing, ops: &[Operation]) -> Result<Option<Vec<usize>>, CncE
     Ok(Some(order))
 }
 
-// O(n² + dependencies) time and O(n + dependencies) memory. Try both
-// incremental cost and grouping by the mounted tool among ready operations.
-fn greedy(machine: &Timing, ops: &[Operation], group: bool) -> Result<Vec<usize>, CncError> {
+// Only compare operations whose prerequisites are complete. The original
+// index breaks ties independently of the order in which they became ready.
+fn greedy(
+    machine: &Timing,
+    ops: &[Operation],
+    group: bool,
+) -> Result<(Vec<usize>, bool), CncError> {
     let mut pending = Vec::with_capacity(ops.len());
     let mut children = vec![Vec::new(); ops.len()];
+    let mut ready = Vec::new();
     for (i, op) in ops.iter().enumerate() {
         pending.push(op.after.len());
+        if op.after.is_empty() {
+            ready.push(i);
+        }
         for &parent in &op.after {
             children[parent].push(i);
         }
     }
     let mut order = Vec::with_capacity(ops.len());
     let mut prev: Option<&Operation> = None;
+    let mut forced = true;
     while order.len() < ops.len() {
+        forced &= ready.len() == 1;
         let mut best = None;
-        for (i, op) in ops.iter().enumerate() {
-            if pending[i] != 0 {
-                continue;
-            }
-            let key = (group && machine.changed(prev, op), transition(machine, prev, op), i);
+        for (slot, &i) in ready.iter().enumerate() {
+            let op = &ops[i];
+            let key = (group && machine.changed(prev, op), transition(machine, prev, op), i, slot);
             if best.is_none_or(|old| key < old) {
                 best = Some(key);
             }
         }
-        let (_, _, i) = best.ok_or(CncError::Cycle)?;
+        let (_, _, i, slot) = best.ok_or(CncError::Cycle)?;
+        ready.swap_remove(slot);
         order.push(i);
         prev = Some(&ops[i]);
-        pending[i] = usize::MAX;
         for &child in &children[i] {
             pending[child] -= 1;
+            if pending[child] == 0 {
+                ready.push(child);
+            }
         }
     }
-    Ok(order)
+    Ok((order, forced))
 }
 
 pub(super) fn score(
@@ -263,13 +274,18 @@ pub(super) fn schedule(machine: &Timing, ops: &[Operation]) -> Result<Route, Cnc
     {
         return score(machine, ops, order, true);
     }
-    let fast = score(machine, ops, greedy(machine, ops, false)?, false)?;
-    let grouped = score(machine, ops, greedy(machine, ops, true)?, false)?;
-    let identical = fast.order == grouped.order;
-    let fast = improve(machine, ops, fast)?;
-    if identical {
+    let (order, forced) = greedy(machine, ops, false)?;
+    let fast = score(machine, ops, order, false)?;
+    // A single ready operation at every step proves the order is unique.
+    // No block move is legal, so there is no need for a transition matrix.
+    if forced {
         return Ok(fast);
     }
-    let grouped = improve(machine, ops, grouped)?;
+    let (grouped, _) = greedy(machine, ops, true)?;
+    if fast.order == grouped {
+        return improve(machine, ops, fast);
+    }
+    let fast = improve(machine, ops, fast)?;
+    let grouped = improve(machine, ops, score(machine, ops, grouped, false)?)?;
     Ok(if grouped.total_seconds < fast.total_seconds { grouped } else { fast })
 }
