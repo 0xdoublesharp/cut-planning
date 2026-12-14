@@ -2,7 +2,7 @@
 
 # Cut Planning
 
-[![CI](https://github.com/0xdoublesharp/cut-planning/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/0xdoublesharp/cut-planning/actions/workflows/verify.yml)
+[![CI](https://github.com/0xdoublesharp/cut-planning/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/0xdoublesharp/cut-planning/actions/workflows/ci.yml)
 [![Rust line and branch coverage gate](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml/badge.svg?branch=main)](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml)
 [![Lean and TLA+](https://img.shields.io/badge/proofs-Lean_%2B_TLA%2B-6554a4)](#formal-verification)
 [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)

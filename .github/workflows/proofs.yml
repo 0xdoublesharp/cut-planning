@@ -1,0 +1,69 @@
+name: Lean and TLA+ proofs
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'proofs/**'
+      - 'scripts/check-proofs.sh'
+      - '.github/workflows/proofs.yml'
+      - 'scripts/check-remnant.py'
+      - 'scripts/cut-traces.py'
+      - 'tests/lean_certificates.rs'
+  push:
+    branches: [main]
+    paths:
+      - 'src/**/*.rs'
+      - 'rust-toolchain.toml'
+      - 'proofs/**'
+      - 'scripts/check-proofs.sh'
+      - '.github/workflows/proofs.yml'
+      - 'scripts/check-remnant.py'
+      - 'scripts/cut-traces.py'
+      - 'tests/lean_certificates.rs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proofs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proofs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: cut-planning
+      - uses: actions/checkout@v7
+        with:
+          repository: 0xdoublesharp/bin-packing
+          ref: v0.8.0
+          path: bin-packing
+          persist-credentials: false
+      - name: Install pinned Lean toolchain
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO --retry 3 https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo '797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4  elan-x86_64-unknown-linux-gnu.tar.gz' | sha256sum -c -
+          tar xzf elan-x86_64-unknown-linux-gnu.tar.gz
+          ./elan-init -y --no-modify-path --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat "$GITHUB_WORKSPACE/cut-planning/proofs/lean-toolchain")"
+      - name: Install TLAPS and TLC
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO --retry 3 https://github.com/tlaplus/tlapm/releases/download/1.6.0-pre/tlapm-1.6.0-pre-x86_64-linux-gnu.tar.gz
+          curl -fsSLO --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          echo '3a9ab65b423faaa59bdd21190db76f6861df8f220a8201e80707804634a83785  tlapm-1.6.0-pre-x86_64-linux-gnu.tar.gz' | sha256sum -c -
+          echo 'a44d1d017b5f3c3c3e55434793e4ab35e740d08f3da2327b4733a184f90ed8b6  tla2tools.jar' | sha256sum -c -
+          tar xzf tlapm-1.6.0-pre-x86_64-linux-gnu.tar.gz
+          echo "$RUNNER_TEMP/tlapm/bin" >> "$GITHUB_PATH"
+      - name: Verify Rust certificates, cutting proofs and workshop traces
+        working-directory: cut-planning
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TLA2TOOLS: ${{ runner.temp }}/tla2tools.jar
+          CUT_PLANNING_PROOFS: ${{ github.workspace }}/bin-packing/proofs
+        run: ./scripts/check-proofs.sh

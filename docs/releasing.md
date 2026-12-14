@@ -67,6 +67,11 @@ Lean checks certificates from Rust and the JavaScript packages. TLAPS proves
 the cut and ownership rules. TLC checks the finite workshop model and the
 cut traces.
 
+[Lean and TLA+](../.github/workflows/proofs.yml) run on proof changes, on
+Rust planner changes reaching `main`, and on manual dispatch. The hosted
+job checks Rust certificates. Use the local package builds above to include
+JavaScript certificates.
+
 ## First publication
 
 Bin Packing must be on crates.io at the required version and the matching
@@ -76,9 +81,10 @@ The path dependency alone cannot pass a registry dry run.
 1. Create the public `0xdoublesharp/cut-planning` repository, push the reviewed
    commit to `main` and enable GitHub Actions. Restrict who can push `v*` tags.
    Confirm access to publish under the npm organization and to create a crate.
-2. In **Actions → Verify and release Cut Planning → Run workflow**, select
-   `main` and the matching Bin Packing tag. This builds and tests the native
-   targets, verifies eight npm archives and runs `cargo publish --dry-run`.
+2. In **Actions → Release Cut Planning → Run workflow**, select
+   `main` and the matching Bin Packing tag. This reuses the Linux x64, wrapper and
+   WASM packages tested by [CI](../.github/workflows/ci.yml), builds the
+   other five native targets, verifies eight npm archives and runs `cargo publish --dry-run`.
    Manual runs never upload to either registry.
 3. In a clean checkout of that same commit, set `RUN_ID` to the successful run
    ID from its URL. Verify the commit and download the tested files.
@@ -118,14 +124,14 @@ done
 6. Confirm all eight versions on npm and the crate on crates.io. Under
    **GitHub → Settings → Secrets and variables → Actions → Variables**, add
    the repository variable `MANUALLY_PUBLISHED_TAG` with value `v0.1.0`.
-   Push that tag on the rehearsed commit. [verify.yml](../.github/workflows/verify.yml)
+   Push that tag on the rehearsed commit. [release.yml](../.github/workflows/release.yml)
    rechecks the artifacts and creates the GitHub release. Only that exact
    tag skips registry uploads. Leave the variable in place to protect retries.
 
 ## Trusted publishing for subsequent versions
 
 Both registries use **GitHub Actions**, owner `0xdoublesharp`, repository
-`cut-planning`, workflow filename `verify.yml` and an empty environment.
+`cut-planning`, workflow filename `release.yml` and an empty environment.
 The release job already requests `id-token: write`. Keep registry tokens
 out of repository secrets.
 
@@ -150,7 +156,7 @@ Check existing entries first with `npm trust list PACKAGE`.
 for package in $(node -p 'const p = require("./bindings/node/package.json");
   [p.name, p.name + "-wasm", ...Object.keys(p.optionalDependencies)].join("\n")'); do
   npm trust github "$package" --repo 0xdoublesharp/cut-planning \
-    --file verify.yml --allow-publish || break
+    --file release.yml --allow-publish || break
   sleep 2
 done
 ```

@@ -12,7 +12,8 @@ const node = json('bindings/node/package.json');
 const wasm = json('bindings/wasm/package.json');
 const targets = json('bindings/node/targets.json');
 const solver = json('../bin-packing/bindings/node/package.json');
-const workflow = read('.github/workflows/verify.yml');
+const workflow = read('.github/workflows/release.yml');
+const checks = read('.github/workflows/ci.yml');
 const metadata = JSON.parse(execFileSync('cargo', ['metadata','--locked','--no-deps','--format-version=1']));
 const crate = metadata.packages.find(p => p.name === 'cut-planning');
 const {version} = crate;
@@ -21,8 +22,17 @@ assert.equal(crate.publish, null);
 assert.match(version, /^\d+\.\d+\.\d+$/);
 assert.equal(dependency.req, '^' + read('../bin-packing/Cargo.toml').match(/^version = "([^"]+)"/m)[1]);
 assert.equal(dependency.req, '^' + solver.version);
-assert(workflow.includes("inputs.packing_ref || 'v" + solver.version + "'"));
-assert.equal(read('.github/workflows/coverage.yml').match(/^\s*ref: (\S+)/m)?.[1], 'v' + solver.version);
+for (const source of [checks, workflow]) {
+  const refs = Array.from(source.matchAll(/inputs\.packing_ref \|\| 'v([^']+)'/g), m => m[1]);
+  assert(refs.length && refs.every(ref => ref === solver.version));
+}
+for (const file of ['coverage', 'proofs']) {
+  assert.equal(read(`.github/workflows/${file}.yml`).match(/^\s*ref: (\S+)/m)?.[1], 'v' + solver.version);
+}
+assert(!checks.includes('id-token: write'));
+assert(workflow.includes('uses: ./.github/workflows/ci.yml'));
+assert(workflow.includes('artifacts: true'));
+assert(!workflow.includes('pull_request:'));
 for (const pkg of metadata.packages) assert.equal(pkg.version, version);
 function checkListing(pkg) {
   assert(pkg.description?.trim(), pkg.name + ' is missing a description');
@@ -47,7 +57,8 @@ assert.equal(wasm.name, node.name + '-wasm');
 assert.equal(Object.keys(targets).length, 6);
 assert.deepEqual(Object.values(targets).sort(), solver.napi.targets.toSorted());
 assert.deepEqual(Object.values(targets).sort(),
-  [...workflow.matchAll(/^\s+target: ([\w-]+)$/gm)].map(m => m[1]).sort());
+  [checks.match(/^\s+name: npm-common-([\w-]+)$/m)[1],
+    ...Array.from(workflow.matchAll(/^\s+target: ([\w-]+)$/gm), m => m[1])].sort());
 assert.deepEqual(node.optionalDependencies,
   Object.fromEntries(Object.keys(targets).map(key => [node.name + '-' + key, version])));
 assert.equal(Object.keys(wasm.exports).length, 13);

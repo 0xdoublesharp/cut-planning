@@ -1,0 +1,94 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+    inputs:
+      artifacts:
+        type: boolean
+        default: false
+      packing_ref:
+        type: string
+        required: true
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PACKING_REF: ${{ inputs.packing_ref || 'v0.8.0' }}
+  RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+
+defaults:
+  run:
+    working-directory: cut-planning
+
+jobs:
+  library:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: cut-planning
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: 0xdoublesharp/bin-packing
+          ref: ${{ env.PACKING_REF }}
+          path: bin-packing
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: taplo-cli,typos-cli
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: false
+          workspaces: |
+            cut-planning
+            cut-planning/fuzz
+      - name: Check Rust, feature combinations and package versions
+        run: ./scripts/check-quality.sh
+      - id: bindgen
+        run: |
+          version=$(awk '/^name = "wasm-bindgen"$/{getline;gsub(/"/,"",$3);print $3}' Cargo.lock)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v5
+        id: wasm-tools
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-linux-x64-${{ steps.bindgen.outputs.version }}
+      - name: Install wasm-bindgen
+        if: steps.wasm-tools.outputs.cache-hit != 'true'
+        run: cargo install --locked wasm-bindgen-cli --version "=${{ steps.bindgen.outputs.version }}"
+      - name: Install the matching WebAssembly tools
+        run: |
+          rustup target add wasm32-unknown-unknown
+          npm install --prefix "$RUNNER_TEMP/tools" --no-fund --no-audit typescript@7.0.2 playwright@1.66.0 webpack@5.111.1
+          node "$RUNNER_TEMP/tools/node_modules/playwright/cli.js" install --with-deps chromium --only-shell
+      - name: Test packed consumers and the browser guide
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/cut-planning/target
+          CUT_PLANNING_DIST: ${{ runner.temp }}/dist
+          TMPDIR: ${{ runner.temp }}
+          TSC_PATH: ${{ runner.temp }}/tools/node_modules/typescript/bin/tsc
+          PLAYWRIGHT_PATH: ${{ runner.temp }}/tools/node_modules/playwright
+          WEBPACK_PATH: ${{ runner.temp }}/tools/node_modules/webpack
+          ARTIFACT_DIR: ${{ runner.temp }}/packages
+        run: |
+          npm --prefix bindings run build
+          ./scripts/check-artifact.sh
+          node bindings/test/guide.cjs
+      - uses: actions/upload-artifact@v7
+        if: inputs.artifacts
+        with:
+          name: npm-common-x86_64-unknown-linux-gnu
+          path: ${{ runner.temp }}/packages/*.tgz
+          if-no-files-found: error
