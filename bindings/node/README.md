@@ -6,7 +6,9 @@
 [![Rust line and branch coverage gate](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml/badge.svg?branch=main)](https://github.com/0xdoublesharp/cut-planning#test-coverage)
 [![MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/0xdoublesharp/cut-planning/blob/main/LICENSE)
 
-Plan saw cuts and CNC operations in Node.js 18+ with TypeScript declarations.
+Turn a cut list into a printable saw guide, compare sheet cost against machine
+time, or order CNC cuts so slots come before outlines. Layout search and
+TypeScript declarations are included.
 Keep optional dependencies enabled so npm selects the native binary for
 macOS, glibc Linux, or Windows on x64 or ARM64. On other platforms, use
 [WebAssembly for Node.js](https://github.com/0xdoublesharp/cut-planning/blob/main/bindings/wasm/README.md).
@@ -15,7 +17,11 @@ macOS, glibc Linux, or Windows on x64 or ARM64. On other platforms, use
 npm install @0xdoublesharp/cut-planning
 ```
 
-## Plan four panels
+## Make a printable saw guide
+
+Save as `panels.cjs` and run `node panels.cjs`. The dimensions are in mm.
+Set `kerf` to the width of material removed by each blade pass and
+`can_rotate: false` to preserve the grain direction.
 
 ```js
 const { solveWorkshop, renderSawGuide } = require('@0xdoublesharp/cut-planning')

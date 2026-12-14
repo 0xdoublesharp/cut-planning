@@ -51,7 +51,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Use one length unit throughout. The 3 mm kerf consumes the 9 mm between panels.
+Four 300 mm panels and three 3 mm blade gaps (`kerf`) fill the 1,209 mm sheet.
+Use one length unit throughout. Check `unplaced` before scheduling to avoid
+printing a guide for a partial order.
 The indexed layout preserves source rows when labels repeat. Read `plan.operations`
 in order and use `plan.workpieces` to identify each piece before and after a cut.
 

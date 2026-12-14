@@ -6,14 +6,18 @@
 [![Rust line and branch coverage gate](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml/badge.svg?branch=main)](https://github.com/0xdoublesharp/cut-planning#test-coverage)
 [![MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/0xdoublesharp/cut-planning/blob/main/LICENSE)
 
-Plan saw cuts and CNC routes in a browser, a worker, or Node.js 18+. The package
-includes TypeScript declarations and needs no native addon.
+Turn a parts list into a printable saw guide or estimate a CNC route's
+running time. Compute locally in a browser, worker, or Node.js 18+.
+Layout search and TypeScript types are included. No native addon is required.
 
 ```sh
 npm install @0xdoublesharp/cut-planning-wasm
 ```
 
-## Plan four panels
+## Fit four panels on one sheet
+
+Use a bundler or import map and serve the WASM file beside its loader.
+Here `kerf` is the width of material the blade removes on each pass.
 
 ```js
 import init, { solveWorkshop } from '@0xdoublesharp/cut-planning-wasm/two-d/web'
@@ -43,9 +47,7 @@ dependencies. Use the full build for `planIrregular` with nested parts.
 | `/planning` | Schedule existing bars, layouts, operations and contours without layout search |
 
 Use those paths directly with a bundler that imports WASM modules.
-For the browser example, resolve the package with a bundler or import map,
-serve the generated WebAssembly file alongside its loader, and call `await init()`
-once. Append `/nodejs` instead of `/web` for synchronous Node.js loading.
+For `/web`, call `await init()` once before solving. Append `/nodejs` instead of `/web` for synchronous Node.js loading.
 A Node application that already has a layout can use
 `require('@0xdoublesharp/cut-planning-wasm/planning/nodejs')`. Choose
 `/two-d/nodejs` instead if you also need `renderSawGuide`.

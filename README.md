@@ -15,9 +15,15 @@ piece to pick up for the next pass.
 
 ## Choose a package
 
-For now, [build from source](docs/releasing.md#build-from-source). The first
-[release](https://github.com/0xdoublesharp/cut-planning/releases) will make
-these packages available on crates.io and npm.
+**Start with a parts list.** The Node.js and WebAssembly packages include
+layout search. If you already have a layout, pass it straight to the planner.
+For placement coordinates and material estimates alone, use
+[Bin Packing](https://github.com/0xdoublesharp/bin-packing).
+
+**Try it before the first release.** [Build from source](docs/releasing.md#build-from-source)
+and run `cargo run --locked --example saw_planner` to see the three passes below.
+The registry commands become available after the first
+[release](https://github.com/0xdoublesharp/cut-planning/releases).
 
 | Runtime | Install after release |
 | --- | --- |
@@ -26,6 +32,10 @@ these packages available on crates.io and npm.
 | Browser, worker, or Node.js 18+ | `npm install @0xdoublesharp/cut-planning-wasm` |
 
 ## Four panels from one sheet
+
+To make a printable guide, install the Node.js package, save this as
+`panels.cjs`, and run `node panels.cjs`. Use whole millimeters for the sheet and parts.
+The blade removes a strip of material called the *kerf* on each pass.
 
 ![Four 300 mm panels and three 3 mm cuts fit a 1,209 mm sheet](docs/panel-cuts.svg)
 
@@ -38,8 +48,9 @@ const job = solveWorkshop({
 require('node:fs').writeFileSync('cuts.html', renderSawGuide(job, 'mm'))
 ```
 
-The three passes remove 9 mm of material. All three use the same 300 mm
-fence setting. Open `cuts.html` offline and use the arrow keys to step
+Four 300 mm panels plus 9 mm of blade cuts use the entire sheet width.
+All three passes use the same 300 mm fence setting.
+Open `cuts.html` offline and use the arrow keys to step
 through the passes, or print the guide. Each diagram shows the reference
 edge, blade width, and which pieces to keep for later cuts.
 
@@ -68,9 +79,12 @@ limits before converting a route to G-code.
 ## Browser and worker builds
 
 ```js
-import init, { solveWorkshop } from '@0xdoublesharp/cut-planning-wasm/two-d/web'
+import init, { solveWorkshop, renderSawGuide } from '@0xdoublesharp/cut-planning-wasm/two-d/web'
 await init()
 ```
+
+Reuse the `solveWorkshop` call above. In a browser, `renderSawGuide(job, 'mm')`
+returns an HTML string you can display in an iframe with `srcdoc`.
 
 Use `/one-d` for bars, `/two-d` for sheets, or the full build for irregular
 shapes. Already have placements from [Bin Packing](https://github.com/0xdoublesharp/bin-packing)?
