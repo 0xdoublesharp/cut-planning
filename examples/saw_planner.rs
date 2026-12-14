@@ -1,7 +1,7 @@
-//! Run with `cargo run -p bin-packing --example saw_planner`.
-use cut_planning::two_d::saw_plan::{SawJob2D, SawLayout2D, SawPlanOptions2D, plan_saw_cuts};
+//! Run with `cargo run -p cut-planning --example saw_planner`.
+use cut_planning::two_d::saw_plan::{SawJob2D, SawPlanOptions2D, plan_saw_cuts};
 use cut_planning::two_d::{
-    RectDemand2D, Sheet2D, TwoDAlgorithm, TwoDOptions, TwoDProblem, solve_2d,
+    RectDemand2D, Sheet2D, TwoDAlgorithm, TwoDOptions, TwoDProblem, solve_2d_indexed,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,16 +23,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             can_rotate: false,
         }],
     };
-    let solution = solve_2d(
-        problem.clone(),
+    let indexed = solve_2d_indexed(
+        &problem,
         TwoDOptions { algorithm: TwoDAlgorithm::Guillotine, ..Default::default() },
     )?;
-    let job = SawJob2D {
-        problem,
-        layouts: solution.layouts.iter().map(SawLayout2D::from).collect(),
-        stock_indices: vec![0; solution.layouts.len()],
-        demand_indices: solution.layouts.iter().map(|l| vec![0; l.placements.len()]).collect(),
-    };
+    let job = SawJob2D::from_indexed(&problem, &indexed);
     let plan = plan_saw_cuts(&job, &SawPlanOptions2D::default())?;
     println!("{}", serde_json::to_string_pretty(&plan)?);
     Ok(())

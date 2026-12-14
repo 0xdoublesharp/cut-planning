@@ -16,7 +16,7 @@ async function main() {
       const route = routes[req.url];
       if (!route) { res.writeHead(404); res.end(); return; }
       res.setHeader('Content-Type', route[1]);
-      res.end(route[0] ? await readFile(path.join(process.env.CUT_PLANNING_DIST, route[0])) : '<!doctype html><title>Saw planner WASM benchmark</title>');
+      res.end(route[0] ? await readFile(path.join(process.env.CUT_PLANNING_DIST, 'wasm', route[0])) : '<!doctype html><title>Saw planner WASM benchmark</title>');
     } catch (error) { res.writeHead(500); res.end(String(error)); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

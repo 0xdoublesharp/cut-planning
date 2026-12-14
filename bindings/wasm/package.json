@@ -1,0 +1,100 @@
+{
+  "name": "@0xdoublesharp/cut-planning-wasm",
+  "version": "0.1.0",
+  "description": "Saw schedules, CNC routing and cutting guides for browsers, bundlers and Node.js via WebAssembly",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0xdoublesharp/cut-planning.git",
+    "directory": "bindings/wasm"
+  },
+  "keywords": [
+    "cutting-stock",
+    "cnc",
+    "saw",
+    "cut-list",
+    "wasm"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "node ../build.mjs wasm",
+    "prepack": "node ../source-guard.mjs"
+  },
+  "main": "./bundler.mjs",
+  "module": "./bundler.mjs",
+  "types": "./bundler.d.mts",
+  "exports": {
+    ".": {
+      "types": "./bundler.d.mts",
+      "default": "./bundler.mjs"
+    },
+    "./web": {
+      "types": "./web.d.mts",
+      "default": "./web.mjs"
+    },
+    "./nodejs": {
+      "types": "./nodejs.d.cts",
+      "default": "./nodejs.cjs"
+    },
+    "./one-d": {
+      "types": "./one-d/bundler.d.mts",
+      "default": "./one-d/bundler.mjs"
+    },
+    "./one-d/web": {
+      "types": "./one-d/web.d.mts",
+      "default": "./one-d/web.mjs"
+    },
+    "./one-d/nodejs": {
+      "types": "./one-d/nodejs.d.cts",
+      "default": "./one-d/nodejs.cjs"
+    },
+    "./two-d": {
+      "types": "./two-d/bundler.d.mts",
+      "default": "./two-d/bundler.mjs"
+    },
+    "./two-d/web": {
+      "types": "./two-d/web.d.mts",
+      "default": "./two-d/web.mjs"
+    },
+    "./two-d/nodejs": {
+      "types": "./two-d/nodejs.d.cts",
+      "default": "./two-d/nodejs.cjs"
+    },
+    "./planning": {
+      "types": "./planning/bundler.d.mts",
+      "default": "./planning/bundler.mjs"
+    },
+    "./planning/web": {
+      "types": "./planning/web.d.mts",
+      "default": "./planning/web.mjs"
+    },
+    "./planning/nodejs": {
+      "types": "./planning/nodejs.d.cts",
+      "default": "./planning/nodejs.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "sideEffects": [
+    "**/*.wasm"
+  ],
+  "files": [
+    "*.mjs",
+    "*.cjs",
+    "*.d.ts",
+    "*.d.cts",
+    "*.d.mts",
+    "bundler/",
+    "web/",
+    "nodejs/",
+    "one-d/",
+    "two-d/",
+    "planning/",
+    "LICENSE",
+    "README.md"
+  ]
+}

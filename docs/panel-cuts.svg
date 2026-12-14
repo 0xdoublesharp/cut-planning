@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" role="img" aria-labelledby="title desc">
+  <title id="title">Four panels from one sheet</title>
+  <desc id="desc">A 1209 by 600 millimetre sheet fits four 300 millimetre panels and three 3 millimetre cuts. Each pass uses the same fence setting.</desc>
+  <rect width="960" height="390" rx="18" fill="#f7f5ef"/>
+  <g font-family="system-ui, sans-serif" fill="#211f20">
+    <text x="36" y="49" font-size="26" font-weight="700">One sheet, four panels</text>
+    <text x="924" y="48" font-size="18" text-anchor="end">1,209 × 600 mm</text>
+    <path d="M36 72H924" stroke="#d3d0c7"/>
+    <g transform="translate(36 101)">
+      <rect width="532" height="264" rx="3" fill="#ff6515"/>
+      <path d="M0 0h132v264H0z M133.32 0h132v264h-132z M266.64 0h132v264h-132z M399.96 0h132v264h-132z" fill="#232323"/>
+      <g stroke="#ff772b" stroke-width="3">
+        <path d="M132.66 -6V264M265.98 -6V264M399.3 -6V264"/>
+      </g>
+      <g text-anchor="middle" fill="#fff9ef" font-size="19" font-weight="600">
+        <text x="66" y="139">300</text>
+        <text x="199.32" y="139">300</text>
+        <text x="332.64" y="139">300</text>
+        <text x="465.96" y="139">300</text>
+      </g>
+    </g>
+    <g transform="translate(610 119)">
+      <text y="18" font-size="23" font-weight="700">3 cuts</text>
+      <text y="48" font-size="18">3 mm of kerf per cut</text>
+      <path d="M0 75H314M0 161H314" stroke="#d3d0c7"/>
+      <text y="111" font-size="23" font-weight="700">1 fence setting</text>
+      <text y="140" font-size="18">300 mm for every pass</text>
+      <text y="197" font-size="23" font-weight="700">0 offcuts</text>
+      <text y="226" font-size="18">4 × 300 + 3 × 3 = 1,209 mm</text>
+    </g>
+  </g>
+</svg>

@@ -2,7 +2,7 @@
 // continuous loops, including the additional engagement on the shared path.
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { planContours } = require(process.env.CUT_PLANNING_DIST);
+const { planContours } = require(process.env.CUT_PLANNING_DIST ? process.env.CUT_PLANNING_DIST + '/node' : '@0xdoublesharp/cut-planning');
 const machine = {
   rapid_per_minute:12000, engage_seconds:1, change_seconds:6,
   tools:[{feed_per_minute:1000,clearance:0},{feed_per_minute:650,clearance:0}],

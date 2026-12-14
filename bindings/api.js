@@ -65,7 +65,7 @@ function createPlanner(planJson) {
   }
   return {
     solveWorkshopBySheetCount, solveCncBySheetCount,
-    solveWorkshop, renderSawGuide: makeSawGuide, solveWithInventory, solveSpaced, planContours, planIrregular,
+    solveWorkshop, renderSawGuide: typeof makeSawGuide === 'function' ? makeSawGuide : undefined, solveWithInventory, solveSpaced, planContours, planIrregular,
     plan1dCuts, plan2dCuts, plan2dSawCuts, evaluateSawLayouts, solveSaw, planRoute, solveCnc,
     plan1d_cuts: plan1dCuts, plan2d_cuts: plan2dCuts,
   };

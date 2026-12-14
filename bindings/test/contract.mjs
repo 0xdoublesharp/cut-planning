@@ -12,8 +12,8 @@ const require = createRequire(import.meta.url);
 const root = process.env.CUT_PLANNING_DIST;
 const packing = require(process.env.BIN_PACKING_NODE);
 const wasmPacking = require(process.env.BIN_PACKING_WASM);
-const web = await import(pathToFileURL(join(root,'web.mjs')));
-await web.default({module_or_path: await readFile(join(root,'web/planner_bg.wasm'))});
+const web = await import(pathToFileURL(join(root,'wasm/web.mjs')));
+await web.default({module_or_path: await readFile(join(root,'wasm/web/planner_bg.wasm'))});
 const machine = {
   tools: [{feed_per_minute: 60, clearance: 0}, {feed_per_minute: 120, clearance: 1}],
   rapid_per_minute: 60, change_seconds: 10, engage_seconds: 2,
@@ -25,7 +25,7 @@ const problem = {
 };
 let expected;
 for (const [runtime, solver, planner] of [
-  ['native',packing,require(root)], ['wasm',wasmPacking,require(join(root,'nodejs.cjs'))],
+  ['native',packing,require(join(root,'node'))], ['wasm',wasmPacking,require(join(root,'wasm/nodejs.cjs'))],
   ['web',wasmPacking,web],
 ]) {
   checkPlanner({ ...solver, ...planner });
@@ -104,11 +104,11 @@ for (const [runtime, solver, planner] of [
   else expected = values;
   console.log(runtime, 'planner contract passed');
 }
-const declarations = await readFile(join(root,'index.d.ts'),'utf8');
+const declarations = await readFile(join(root,'node/index.d.ts'),'utf8');
 const names = [...declarations.matchAll(/export (?:declare )?function (\w+)\(/g)].map(m=>m[1]).sort();
-assert.deepEqual(Object.keys(require(root)).sort(),names);
+assert.deepEqual(Object.keys(require(join(root,'node'))).sort(),names);
 assert.deepEqual(Object.keys(web).filter(k=>k!=='default').sort(),names);
-let source = "import type * as API from " + JSON.stringify(join(root, 'web.mjs')) + ";\n";
+let source = "import type * as API from " + JSON.stringify(join(root, 'wasm/web.mjs')) + ";\n";
 for (const [name, type] of Object.entries({plan:'JobPlan',route:'Route',saw:'EvaluatedSawLayout2D', workshop:'WorkshopPlan', inventory:'InventoryPlan',  contours:'ContourPlan',nested:'NestedSheet[]'})) {
   source += 'const ' + name + ': API.' + type + ' = ' + JSON.stringify(expected[name]) + ';\n';
 }

@@ -4,10 +4,10 @@ import {pathToFileURL} from 'node:url';
 import {readFile} from 'node:fs/promises';
 const require=createRequire(import.meta.url);
 const root=process.env.CUT_PLANNING_DIST;
-const web=await import(pathToFileURL(join(root,'web.mjs')));
-await web.default({module_or_path:await readFile(join(root,'web/planner_bg.wasm'))});
+const web=await import(pathToFileURL(join(root,'wasm/web.mjs')));
+await web.default({module_or_path:await readFile(join(root,'wasm/web/planner_bg.wasm'))});
 const cases=[];
-for(const [name,api] of [['native',require(root)],['wasm',require(join(root,'nodejs.cjs'))],['web',web]]) {
+for(const [name,api] of [['native',require(join(root,'node'))],['wasm',require(join(root,'wasm/nodejs.cjs'))],['web',web]]) {
   const problem={sheets:[{name:'s',width:2440,height:1220,cost:1,quantity:1,kerf:3,edge_kerf_relief:false}],
     demands:[{name:'p',width:280,height:285,can_rotate:false,quantity:8}]};
   const stops={rip_fence:800,crosscut_stop:600};

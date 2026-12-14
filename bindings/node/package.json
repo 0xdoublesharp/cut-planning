@@ -1,0 +1,54 @@
+{
+  "name": "@0xdoublesharp/cut-planning",
+  "version": "0.1.0",
+  "description": "Saw schedules, CNC routing and cutting guides for Node.js",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0xdoublesharp/cut-planning.git",
+    "directory": "bindings/node"
+  },
+  "keywords": [
+    "cutting-stock",
+    "cnc",
+    "saw",
+    "cut-list",
+    "napi"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "node ../build.mjs native",
+    "prepack": "node ../source-guard.mjs"
+  },
+  "main": "./index.cjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.cjs",
+    "index.d.ts",
+    "packing.d.ts",
+    "load.cjs",
+    "targets.json",
+    "LICENSE",
+    "README.md"
+  ],
+  "optionalDependencies": {
+    "@0xdoublesharp/cut-planning-linux-x64-gnu": "0.1.0",
+    "@0xdoublesharp/cut-planning-linux-arm64-gnu": "0.1.0",
+    "@0xdoublesharp/cut-planning-darwin-x64": "0.1.0",
+    "@0xdoublesharp/cut-planning-darwin-arm64": "0.1.0",
+    "@0xdoublesharp/cut-planning-win32-x64-msvc": "0.1.0",
+    "@0xdoublesharp/cut-planning-win32-arm64-msvc": "0.1.0"
+  }
+}

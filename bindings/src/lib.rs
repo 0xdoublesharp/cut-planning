@@ -5,6 +5,7 @@
 #![warn(missing_docs)]
 
 mod request;
+#[cfg(feature = "two-d")]
 mod two_d_input;
 use request::dispatch;
 

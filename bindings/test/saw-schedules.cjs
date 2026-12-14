@@ -1,5 +1,5 @@
 // Build native addon first. Produces repeatable before/after schedule evidence.
-const api = { ...require(process.env.BIN_PACKING_NODE), ...require(process.env.CUT_PLANNING_DIST) };
+const api = { ...require(process.env.BIN_PACKING_NODE), ...require(process.env.CUT_PLANNING_DIST + '/node') };
 function job(parts, sheets = 1) {
   return { problem: { sheets: [{ name: 'plywood', width: 23, height: 19, kerf: 0 }],
     demands: parts.map(([, , width, height]) => ({ name: 'part', width, height, quantity: sheets, can_rotate: false })) },

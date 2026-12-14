@@ -1,12 +1,24 @@
 import native from '@0xdoublesharp/cut-planning';
-import wasm from '@0xdoublesharp/cut-planning/nodejs';
-import * as web from '@0xdoublesharp/cut-planning/web';
+import wasm from '@0xdoublesharp/cut-planning-wasm/nodejs';
+import * as web from '@0xdoublesharp/cut-planning-wasm/web';
+
+import * as bundles from '@0xdoublesharp/cut-planning-wasm';
+import * as sheets from '@0xdoublesharp/cut-planning-wasm/two-d';
+import * as bars from '@0xdoublesharp/cut-planning-wasm/one-d/web';
+import plans from '@0xdoublesharp/cut-planning-wasm/planning/nodejs';
+
+// @ts-expect-error A planning-only module cannot run the packing search.
+plans.solveWorkshop;
+// @ts-expect-error Bars do not have a sheet planner.
+bars.plan2dCuts;
+// @ts-expect-error Sheet-only variants do not plan bars.
+sheets.plan1dCuts;
 
 const problem = {
   sheets: [{name: 'sheet', width:2440, height:1220, kerf:3}],
   demands: [{name:'drawer',width:280,height:285,quantity:8,can_rotate:false}]
 };
-for (const api of [native,wasm,web]) {
+for (const api of [native,wasm,web,bundles,sheets]) {
   const job: native.WorkshopPlan = api.solveWorkshop(problem, {
     saw: {objective:'fewest_cuts'}, stops:{rip_fence:800,crosscut_stop:600}
   });

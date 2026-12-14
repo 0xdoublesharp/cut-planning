@@ -5,6 +5,7 @@ cargo fmt --all --check
 cargo fmt --manifest-path fuzz/Cargo.toml -- --check
 taplo fmt --check
 typos
+node scripts/check-release.mjs
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo clippy --manifest-path fuzz/Cargo.toml --locked --bins -- -D warnings
 cargo test --workspace --all-targets --all-features --locked

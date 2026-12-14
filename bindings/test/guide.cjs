@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
+const {join} = require('node:path');
 const {chromium} = require(process.env.PLAYWRIGHT_PATH || 'playwright');
-const {solveWorkshop,renderSawGuide} = require(process.env.CUT_PLANNING_DIST);
+const {solveWorkshop,renderSawGuide} = require(process.env.CUT_PLANNING_DIST + '/node');
 const {strips} = require('../saw-plan-smoke.cjs');
 
 async function run() {
@@ -12,7 +13,36 @@ async function run() {
     const page = await browser.newPage({viewport:{width:360,height:740}});
     const errors=[];
     page.on('pageerror',error=>errors.push(error.message));
-    await page.setContent(renderSawGuide(plan,'mm'));
+    // Load the web module exactly as Cutter does, including WASM fetched by a worker.
+    await page.route('https://planner.test/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === '/') return route.fulfill({contentType:'text/html',body:'<!doctype html>'});
+      if (path === '/worker.js') return route.fulfill({
+        contentType:'text/javascript',
+        body: `import init, {solveWorkshop,renderSawGuide} from '/two-d/web.mjs';
+          await init();
+          const job = solveWorkshop(${JSON.stringify(problem)});
+          postMessage(renderSawGuide(job, 'mm'));`
+      });
+      if (!['/two-d/web.mjs','/two-d/web/planner.js','/two-d/web/planner_bg.wasm'].includes(path)) {
+        return route.abort();
+      }
+      return route.fulfill({path:join(process.env.CUT_PLANNING_DIST,'wasm',path),
+        contentType:path.endsWith('.wasm') ? 'application/wasm' : 'text/javascript'});
+    });
+    await page.goto('https://planner.test/');
+    const guide = await page.evaluate(() => new Promise((resolve,reject) => {
+      const worker = new Worker('/worker.js',{type:'module'});
+      const timer = setTimeout(() => reject(new Error('Worker did not return a guide')),15000);
+      worker.onerror = error => reject(new Error(error.message));
+      worker.onmessage = event => {
+        clearTimeout(timer);
+        worker.terminate();
+        resolve(event.data);
+      };
+    }));
+    assert.equal(guide,renderSawGuide(plan,'mm'));
+    await page.setContent(guide);
     const active = page.locator('article:visible');
     assert.equal(await active.count(),1);
     assert.match(await active.innerText(),/Take S1/);

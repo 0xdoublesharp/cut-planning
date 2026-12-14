@@ -3,8 +3,10 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const target = process.argv[2] ?? 'native';
 const { solve2dIndexed } = require(process.env.BIN_PACKING_NODE || '@0xdoublesharp/bin-packing');
-const { plan2dSawCuts } = require((process.env.CUT_PLANNING_DIST || '@0xdoublesharp/cut-planning')
-  + (target === 'native' ? '' : (process.env.CUT_PLANNING_DIST ? '/nodejs.cjs' : '/nodejs')));
+const dist = process.env.CUT_PLANNING_DIST;
+const { plan2dSawCuts } = require(target === 'native'
+  ? (dist ? dist + '/node' : '@0xdoublesharp/cut-planning')
+  : (dist ? dist + '/wasm/nodejs.cjs' : '@0xdoublesharp/cut-planning-wasm/nodejs'));
 const problem = {
   sheets: [{ name: 'plywood', width: 1209, height: 600, kerf: 3 }],
   demands: [{ name: 'panel', width: 300, height: 600, quantity: 4, can_rotate: false }],

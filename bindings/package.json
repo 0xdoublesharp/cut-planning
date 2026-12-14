@@ -1,14 +1,10 @@
 {
-  "name": "@0xdoublesharp/cut-planning",
-  "version": "0.1.0",
+  "name": "cut-planning-bindings",
   "private": true,
-  "license": "MIT",
-  "main": "./index.cjs",
-  "types": "./index.d.ts",
-  "exports": {
-    ".": { "types": "./index.d.ts", "default": "./index.cjs" },
-    "./nodejs": { "types": "./index.d.ts", "default": "./nodejs.cjs" },
-    "./web": { "types": "./web.d.mts", "default": "./web.mjs" }
-  },
-  "files": ["*.d.ts", "*.d.mts", "*.cjs", "*.mjs", "cut_planning_js.node", "nodejs/", "web/"]
+  "scripts": {
+    "build": "node build.mjs",
+    "build:native": "node build.mjs native",
+    "build:wasm": "node build.mjs wasm",
+    "test": "node test/packages.mjs"
+  }
 }

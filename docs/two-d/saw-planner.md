@@ -6,7 +6,7 @@
 
 Supply `SawJob2D` with the original `problem`, geometry-only `layouts`, `stock_indices`, and `demand_indices`. There must be one source stock index per layout and one source demand index per placement. Names are labels. Duplicate names neither merge stock instances nor identify demands.
 
-JavaScript can pass `solution.layouts` directly because the new decoder ignores packing metrics. Rust callers convert each layout with `SawLayout2D::from(&layout)`. This avoids exposing unused `u128` metrics to JSON number conversion. The original problem supplies kerf, inventory, dimensions and rotation constraints. Input validation checks those constraints and mapped usage; partial packing solutions are supported, and only their supplied placements are scheduled. The planner does not infer missing source indices. Retain provenance when constructing layouts, or supply an independently verified mapping. The legacy solver does not yet return source indices, so ambiguous old results need caller-provided provenance before migration.
+JavaScript can pass `solution.layouts` directly because the new decoder ignores packing metrics. Rust callers convert each layout with `SawLayout2D::from(&layout)`. This avoids exposing unused `u128` metrics to JSON number conversion. The original problem supplies kerf, inventory, dimensions and rotation constraints. Input validation checks those constraints and mapped usage; partial packing solutions are supported, and only their supplied placements are scheduled. The planner does not infer missing source indices. Retain provenance when constructing layouts, or supply an independently verified mapping. Use `solve2dIndexed` or `solve_2d_indexed` to retain the mapping. In Rust, `SawJob2D::from_indexed` constructs the job.
 
 A job accepts at most 128 sheets and 512 placements. These limits bound validation and search memory on WASM. Source stock labels may repeat in this API even though the legacy packing solver rejects duplicate stock names. The new validator normalizes labels only in a validation copy and retains all physical checks.
 
@@ -56,7 +56,7 @@ For p contained parts, baseline boundary enumeration and scoring cost O(p log p)
 
 `heuristic` means a beam or budget limit prevented complete exploration. `optimal_within_candidate_model` is returned only if the complete finite search was exhausted without beam pruning or budget truncation. That model permits full-span cuts flush to finished boundaries with either blade side and reference edge. It does not enumerate arbitrary auxiliary waste cuts, machine-specific strategies, stacks, or alternative packings. There is no claim of a global shop minimum.
 
-## Output and Subchecker migration
+## Execution order
 
 `SawPlan2D` schema version 1 contains one authoritative `operations` list, all `workpieces`, per-sheet reference views, physical counts, effective weights, effort score and search evidence. Operation IDs are indices and are deterministic for identical input/options. Workpiece and finished-part identities are independent of labels and schedule order. `depends_on` identifies the cut that created a workpiece; machine-state dependencies additionally require execution in the complete job order.
 

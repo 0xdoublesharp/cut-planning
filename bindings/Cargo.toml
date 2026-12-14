@@ -11,8 +11,15 @@ description = "Node and WebAssembly interfaces to cut-planning"
 crate-type = ["cdylib"]
 test = false
 
+[features]
+default = ["one-d", "optimize", "irregular"]
+one-d = ["cut-planning/one-d"]
+two-d = ["cut-planning/two-d"]
+optimize = ["two-d"]
+irregular = ["two-d", "cut-planning/irregular"]
+
 [dependencies]
-cut-planning = { path = "..", features = ["irregular"] }
+cut-planning = { path = "..", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
