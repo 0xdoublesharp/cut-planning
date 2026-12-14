@@ -1649,3 +1649,32 @@ fn external_slicing_distinguishes_a_single_kerf_from_a_second_trim() {
         }
     }
 }
+
+#[test]
+fn workshop_verifies_finishing_trims_after_shelf_separation() {
+    use cut_planning::two_d::{TwoDAlgorithm, TwoDOptions};
+    let mut p = strips(3, 1).problem;
+    p.sheets[0].width = 23;
+    p.sheets[0].height = 10;
+    p.demands = [10, 9]
+        .into_iter()
+        .map(|height| RectDemand2D {
+            name: height.to_string(),
+            width: 10,
+            height,
+            quantity: 1,
+            can_rotate: false,
+        })
+        .collect();
+    let packing =
+        TwoDOptions { algorithm: TwoDAlgorithm::FirstFitDecreasingHeight, ..Default::default() };
+    let mut options = WorkshopOptions::default();
+    options.limits.max_solves = 1;
+    assert!(matches!(
+        solve_workshop(&p, packing.clone(), &options),
+        Err(SawPlanError2D::NonGuillotine { sheet_index: 0 })
+    ));
+    p.sheets[0].edge_kerf_relief = true;
+    let result = solve_workshop(&p, packing, &options).expect("allow the one-unit trim");
+    assert_eq!(result.best.plan.counts.cuts, 2);
+}
