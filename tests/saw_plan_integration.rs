@@ -1566,3 +1566,86 @@ fn inventory_keeps_the_only_remnant_that_fits_a_large_demand() {
         problem.sheets.clear();
     }
 }
+
+#[test]
+fn inventory_forecast_uses_the_reloaded_remnants_edge_policy() {
+    use cut_planning::two_d::reuse::*;
+    let mut problem = strips(3, 1).problem;
+    problem.sheets[0].edge_kerf_relief = true;
+    problem.demands[0].quantity = 3;
+    let mut order = InventoryOrder {
+        material: Material { grade: "ply".into(), thickness: 18, grain: Grain::X },
+        kerf: 3,
+        available: vec![],
+        next_id: 1,
+        forecast: ReuseForecast2D {
+            demands: vec![ForecastPart2D {
+                width: 299,
+                height: 600,
+                quantity: 1,
+                can_rotate: false,
+                weight: 1.,
+            }],
+        },
+    };
+    let options = WorkshopOptions::default();
+    let first = solve_with_inventory(&problem, &order, &options).expect("first order");
+    assert_eq!(first.available[0].width, 300);
+    assert!(first.stocks[0].edge_kerf_relief);
+    order.available = first.available;
+    order.next_id = first.next_id;
+    problem.sheets.clear();
+    problem.demands[0].quantity = 1;
+    problem.demands[0].width = 299;
+    assert!(solve_with_inventory(&problem, &order, &options).is_err());
+    assert_eq!(first.forecast.fulfilled_counts, [0]);
+}
+
+#[test]
+fn external_kerf_clearance_agrees_with_the_physical_saw() {
+    use cut_planning::two_d::geometry::{IndexedLayout2D, evaluate_layouts};
+    let mut job = strips(2, 1);
+    let stock = &job.problem.sheets[0];
+    let mut part = job.layouts[0].placements[0].clone();
+    part.width = stock.width - 1;
+    job.problem.demands[0].width = part.width;
+    job.problem.demands[0].quantity = 1;
+    job.demand_indices[0] = vec![0];
+    for relief in [false, true] {
+        job.problem.sheets[0].edge_kerf_relief = relief;
+        for x in 0..=1 {
+            part.x = x;
+            job.layouts[0].placements = vec![part.clone()];
+            let saw = plan_saw_cuts(&job, &SawPlanOptions2D::default());
+            assert_eq!(saw.is_ok(), relief);
+            let layout = IndexedLayout2D { stock_index: 0, placements: vec![(0, part.clone())] };
+            let result = evaluate_layouts(&job.problem, vec![layout], 1).expect("inside stock");
+            assert_eq!(result.guillotine, saw.is_ok());
+        }
+    }
+}
+
+#[test]
+fn external_slicing_distinguishes_a_single_kerf_from_a_second_trim() {
+    use cut_planning::two_d::geometry::{IndexedLayout2D, evaluate_layouts};
+    let mut job = strips(2, 1);
+    job.problem.demands[0].quantity = 2;
+    job.demand_indices[0].truncate(2);
+    job.layouts[0].placements.truncate(2);
+    for relief in [false, true] {
+        for gap in [2, 3, 4] {
+            job.problem.sheets[0].edge_kerf_relief = relief;
+            job.problem.sheets[0].width = 600 + gap;
+            job.layouts[0].width = 600 + gap;
+            job.layouts[0].placements[1].x = 300 + gap;
+            let saw = plan_saw_cuts(&job, &SawPlanOptions2D::default());
+            assert_eq!(saw.is_ok(), relief || gap != 3);
+            let layout = IndexedLayout2D {
+                stock_index: 0,
+                placements: job.layouts[0].placements.iter().cloned().map(|p| (0, p)).collect(),
+            };
+            let result = evaluate_layouts(&job.problem, vec![layout], 1).expect("legal clearance");
+            assert_eq!(result.guillotine, saw.is_ok());
+        }
+    }
+}

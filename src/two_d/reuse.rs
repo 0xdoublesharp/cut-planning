@@ -265,14 +265,14 @@ pub fn evaluate_reuse(
             }
         })
         .collect();
-    allocate(&job.problem, offcuts, forecast, options)
+    allocate(offcuts, forecast, options, |index| job.problem.sheets[index].edge_kerf_relief)
 }
 
 fn allocate(
-    problem: &TwoDProblem,
     offcuts: Vec<RecoverableOffcut2D>,
     forecast: &ReuseForecast2D,
     options: &ReuseOptions2D,
+    edge_relief: impl Fn(usize) -> bool,
 ) -> Result<ReuseEvaluation2D, ReuseError2D> {
     let mut free: Vec<_> =
         offcuts.iter().enumerate().map(|(i, p)| (i, p.workpiece.bounds)).collect();
@@ -307,7 +307,7 @@ fn allocate(
             let mut choice = None;
             'find: for (free_index, &(offcut_index, bounds)) in free.iter().enumerate() {
                 let offcut = &result.offcuts[offcut_index];
-                let relief = problem.sheets[offcut.stock_index].edge_kerf_relief;
+                let relief = edge_relief(offcut.stock_index);
                 for rotated in [false, true] {
                     if rotated && (!part.can_rotate || part.width == part.height) {
                         continue;

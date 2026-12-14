@@ -5,6 +5,9 @@ use crate::two_d::{
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+// A persisted remnant carries no permission to overhang its edges.
+const REMNANT_EDGE_RELIEF: bool = false;
+
 /// Grain direction in the original stock coordinate frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -158,7 +161,7 @@ pub fn solve_with_inventory(
             kerf: order.kerf,
             cost: 0.,
             quantity: Some(ids.len()),
-            edge_kerf_relief: false,
+            edge_kerf_relief: REMNANT_EDGE_RELIEF,
         });
         selected.push(ids);
     }
@@ -214,6 +217,6 @@ pub fn solve_with_inventory(
             kerf: order.kerf,
         });
     }
-    let forecast = allocate(&problem, drops, &order.forecast, &settings)?;
+    let forecast = allocate(drops, &order.forecast, &settings, |_| REMNANT_EDGE_RELIEF)?;
     Ok(InventoryPlan { workshop, stocks: problem.sheets, consumed, available, next_id, forecast })
 }
