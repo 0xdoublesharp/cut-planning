@@ -3,7 +3,7 @@ use crate::two_d::{
     Sheet2D,
     saw_plan::{WorkshopOptions, WorkshopPlan, solve_workshop},
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Grain direction in the original stock coordinate frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,8 +77,11 @@ pub struct InventoryPlan {
     pub forecast: ReuseEvaluation2D,
 }
 
-/// Append single-use, zero-purchase-price stock to the fresh inventory, then
-/// recover only terminal waste from the chosen physical plan. Forecasts do
+/// Prefer an all-remnant plan over purchasing fresh stock, subject to explicit
+/// material and workshop limits. Identical sizes share one stock row and are
+/// consumed in input order. Up to 32 stock types are searched, including fresh
+/// stock. Excess sizes stay on the rack, with tighter fits tried first.
+/// Recover only terminal waste from the chosen physical plan. Forecasts do
 /// not consume stock. Persist the returned snapshot atomically in the caller.
 ///
 /// # Errors
@@ -104,36 +107,69 @@ pub fn solve_with_inventory(
     {
         return Err(ReuseError2D::InvalidOption { field: "inventory" });
     }
-    let mut problem = source.clone();
-    let mut selected = Vec::new();
+    let mut groups = BTreeMap::<_, VecDeque<u32>>::new();
     for r in &order.available {
         if r.material != order.material || r.width.min(r.height) <= order.kerf.saturating_mul(2) {
             continue;
         }
-        if !source.demands.iter().any(|d| {
-            d.width <= r.width && d.height <= r.height
-                || d.can_rotate && d.height <= r.width && d.width <= r.height
-        }) {
-            continue;
+        let largest = source
+            .demands
+            .iter()
+            .filter(|d| {
+                d.width <= r.width && d.height <= r.height
+                    || d.can_rotate && d.height <= r.width && d.width <= r.height
+            })
+            .map(|d| u64::from(d.width) * u64::from(d.height))
+            .max();
+        if let Some(area) = largest {
+            let spare = u64::from(r.width) * u64::from(r.height) - area;
+            groups.entry((spare, r.width, r.height)).or_default().push_back(r.id);
         }
-        selected.push(r.id);
+    }
+
+    let fresh = source.sheets.len();
+    let mut problem = source.clone();
+    let mut selected = Vec::new();
+    for ((_, width, height), ids) in groups.into_iter().take(32usize.saturating_sub(fresh)) {
         problem.sheets.push(Sheet2D {
-            name: format!("R{}", r.id),
-            width: r.width,
-            height: r.height,
+            name: format!("R{}", ids[0]),
+            width,
+            height,
             kerf: order.kerf,
             cost: 0.,
-            quantity: Some(1),
+            quantity: Some(ids.len()),
             edge_kerf_relief: false,
         });
+        selected.push(ids);
     }
-    let workshop = solve_workshop(&problem, TwoDOptions::default(), options)?;
+    // Give recovered stock its own baseline so a single new sheet cannot
+    // price two free pieces out of the search. Keep row indices unchanged.
+    let free = if !selected.is_empty() && source.sheets.iter().any(|s| s.cost > 0.) {
+        let mut recovered = problem.clone();
+        for stock in &mut recovered.sheets[..fresh] {
+            if stock.cost > 0. {
+                stock.quantity = Some(0);
+            }
+        }
+        solve_workshop(&recovered, TwoDOptions::default(), options).ok()
+    } else {
+        None
+    };
+    let workshop = match free {
+        Some(plan) => plan,
+        None => solve_workshop(&problem, TwoDOptions::default(), options)?,
+    };
     let result = &workshop.best;
-    let consumed: Vec<_> = result
-        .stock_indices
-        .iter()
-        .filter_map(|i| i.checked_sub(source.sheets.len()).map(|k| selected[k]))
-        .collect();
+    let mut consumed = Vec::new();
+    for &index in &result.stock_indices {
+        if let Some(row) = index.checked_sub(fresh) {
+            consumed.push(
+                selected[row]
+                    .pop_front()
+                    .ok_or(ReuseError2D::InvalidOption { field: "remnant exhausted" })?,
+            );
+        }
+    }
     let mut available: Vec<_> =
         order.available.iter().filter(|r| !consumed.contains(&r.id)).cloned().collect();
     let mut next_id = order.next_id;

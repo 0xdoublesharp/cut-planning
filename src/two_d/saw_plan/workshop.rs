@@ -413,6 +413,8 @@ fn rank_layouts(
     }
     packing.guillotine_required = true;
     packing.min_usable_side = o.saw.min_usable_side;
+    let space =
+        search::Workspace { open_sheets: o.max_open_sheets, staged_pieces: o.max_staged_pieces };
     let (mut layouts_scored, mut stopped) = (0, false);
     let mut winners = BTreeMap::<usize, (EvaluatedSawLayout2D, Option<SawTime>)>::new();
     let mut failure = None;
@@ -422,12 +424,15 @@ fn rank_layouts(
         let job = SawJob2D::from_indexed(problem, &c);
         let s = &c.solution;
         for batch in [false, true] {
+            if !batch && let Err(e) = geometry::validate(&job, &saw) {
+                failure.get_or_insert(e);
+                break;
+            }
             if batch && (s.sheet_count < 2 || o.max_open_sheets == 1) {
                 break;
             }
             let options = SawPlanOptions2D { batch_across_sheets: batch, ..saw };
-            let planned = geometry::validate(&job, &options)
-                .and_then(|()| search::plan_with_stops(&job, &options, o.stops));
+            let planned = search::plan_with_stops(&job, &options, o.stops, space);
             let plan = match planned {
                 Ok(plan) => plan,
                 Err(e) => {
@@ -489,6 +494,17 @@ fn rank_layouts(
                         time,
                     ),
                 );
+            }
+            // A single uninterrupted setting with no turns and the minimum
+            // number of passes cannot improve by interleaving more sheets.
+            if timing.is_none()
+                && counts.cuts == pass_lower_bound(s)
+                && counts.initial_setups <= 1
+                && counts.setup_changes == 0
+                && counts.rotations == 0
+                && staged <= 1
+            {
+                break;
             }
         }
         stopped = winners.values().next().is_some_and(|(b, _)| progress(b).is_break());

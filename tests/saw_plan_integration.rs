@@ -1455,6 +1455,12 @@ fn fewer_sheets_can_take_more_passes_and_options_still_bind() {
     let mut options = WorkshopOptions::default();
     options.saw.objective = SawObjective2D::WeightedEffort;
     options.limits.max_solves = 5;
+    let incompatible = cut_planning::two_d::TwoDOptions {
+        algorithm: cut_planning::two_d::TwoDAlgorithm::MaxRects,
+        ..Default::default()
+    };
+    let ordinary = solve_workshop(&p, incompatible, &options).expect("guillotine baseline");
+    assert_eq!(ordinary.best.solution.sheet_count, 2);
     let run = |o: &WorkshopOptions| solve_workshop_by_sheet_count(&p, Default::default(), o, None);
     let choices = run(&options).expect("alternatives");
     assert_eq!(choices.iter().map(|g| g.best.solution.sheet_count).collect::<Vec<_>>(), [2, 3]);
@@ -1467,4 +1473,53 @@ fn fewer_sheets_can_take_more_passes_and_options_still_bind() {
     assert_eq!(limited[0].best.solution.sheet_count, 2);
     options.max_staged_pieces = 0;
     assert!(run(&options).is_err());
+}
+
+#[test]
+fn batched_grid_keeps_only_two_sheets_open() {
+    let mut p = strips(3, 4).problem;
+    p.sheets[0].width = 403;
+    p.sheets[0].height = 403;
+    p.demands[0].width = 200;
+    p.demands[0].height = 200;
+    let mut o = WorkshopOptions { max_layouts: 1, max_open_sheets: 1, ..Default::default() };
+    o.limits.max_solves = 1;
+    let one = solve_workshop(&p, Default::default(), &o).expect("sequential");
+    o.max_open_sheets = 2;
+    let pair = solve_workshop(&p, Default::default(), &o).expect("paired");
+    assert_eq!(pair.peak_open_sheets, 2);
+    assert_eq!(pair.steps.len(), 12);
+    assert!(pair.best.plan.counts.setup_changes < one.best.plan.counts.setup_changes);
+    o.max_staged_pieces = 2;
+    let staged = solve_workshop(&p, Default::default(), &o).expect("small rack");
+    assert!(staged.peak_staged_pieces <= 2 && staged.peak_open_sheets <= 2);
+}
+
+#[test]
+fn inventory_groups_identical_remnants_and_honors_explicit_caps() {
+    use cut_planning::two_d::reuse::*;
+    let material = Material { grade: "birch".into(), thickness: 18, grain: Grain::None };
+    let mut p = strips(0, 1).problem;
+    p.demands[0].quantity = 2;
+    let mut o = WorkshopOptions::default();
+    let mut request = InventoryOrder {
+        material: material.clone(),
+        kerf: 0,
+        next_id: 64,
+        available: (0..32)
+            .map(|id| Remnant { id, material: material.clone(), width: 300, height: 600 })
+            .collect(),
+        forecast: Default::default(),
+    };
+    let many = solve_with_inventory(&p, &request, &o).expect("large rack");
+    assert_eq!(many.consumed, [0, 1]);
+    assert_eq!(many.available.len(), 30);
+    assert_eq!(many.workshop.best.solution.total_cost, 0.);
+    request.available.truncate(2);
+    let pair = solve_with_inventory(&p, &request, &o).expect("two remnants");
+    assert_eq!(pair.consumed, [0, 1]);
+    o.limits.max_sheet_count = Some(1);
+    let single = solve_with_inventory(&p, &request, &o).expect("paid stock");
+    assert!(single.consumed.is_empty());
+    assert_eq!(single.workshop.best.solution.total_cost, 1.);
 }

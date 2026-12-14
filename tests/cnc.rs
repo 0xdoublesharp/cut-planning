@@ -552,3 +552,25 @@ fn per_sheet_routes_account_for_loading_and_explicit_material_ceilings() {
     assert_eq!(limited.len(), 1);
     assert_eq!(limited[0].sheets.len(), 1);
 }
+
+#[cfg(feature = "irregular")]
+#[test]
+fn off_origin_quarter_turn_stays_on_the_machining_grid() {
+    use cut_planning::irregular::*;
+    use cut_planning::two_d::cnc::plan_irregular;
+    let square = |x: f64, w: f64| {
+        serde_json::json!({"components":[{"exterior":{"kind":"polygon","vertices":[
+            {"x":x,"y":0.},{"x":x+w,"y":0.},{"x":x+w,"y":w},{"x":x,"y":w}
+        ]}}]})
+    };
+    let source: IrregularProblem = serde_json::from_value(serde_json::json!({
+        "bins":[{"name":"sheet","shape":square(0.,1000.),"quantity":1}],
+        "demands":[{"name":"panel","shape":square(999900.,100.),"quantity":1,
+            "allowed_rotations":[{"start":270.,"end":270.}]}]}))
+    .expect("valid square");
+    let solution = solve_irregular(source.clone(), Default::default()).expect("nest");
+    let sheets =
+        plan_irregular(&source, &solution, &machine(0.), &[vec![0]], 10_000, Default::default())
+            .expect("on grid");
+    assert_eq!(sheets[0].plan.paths[0].operation.distance, 4_000_000.);
+}

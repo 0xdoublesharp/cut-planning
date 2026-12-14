@@ -28,11 +28,19 @@ fn project(
             Err(CncError::InvalidParameter("vertex outside machining grid"))
         }
     };
-    let (sin, cos) = p.rotation_degrees.to_radians().sin_cos();
+    // Match the packing transform exactly. A tiny trig residual at a distant
+    // local origin becomes visible when coordinates are scaled to the grid.
+    let (sin, cos) = match p.rotation_degrees.rem_euclid(360.) {
+        0. => (0., 1.),
+        90. => (1., 0.),
+        180. => (0., -1.),
+        270. => (-1., 0.),
+        _ => p.rotation_degrees.to_radians().sin_cos(),
+    };
     let mut out = Vec::with_capacity(vertices.len());
     for point in vertices {
         let x = if p.mirrored { -point.x } else { point.x };
-        out.push([grid(p.x + x * cos - point.y * sin)?, grid(p.y + x * sin + point.y * cos)?]);
+        out.push([grid(x * cos - point.y * sin + p.x)?, grid(x * sin + point.y * cos + p.y)?]);
     }
     if out.first() == out.last() {
         out.pop();

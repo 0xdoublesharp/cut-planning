@@ -8,10 +8,40 @@ use super::*;
 #[derive(Clone)]
 struct State {
     ready: Vec<Rc<Piece>>,
+    staged: usize,
+    peak_staged: usize,
     active_setup: Option<SawSetup2D>,
     used_accessories: u8,
     counts: SawCounts2D,
     trace: Option<Rc<Trace>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Workspace {
+    pub open_sheets: usize,
+    pub staged_pieces: usize,
+}
+
+impl Workspace {
+    // Roots are untouched stock. Each other ready piece needs a rack slot and
+    // keeps its parent sheet open until the last cut on that sheet.
+    fn can_open(self, state: &State) -> bool {
+        if state.staged < self.open_sheets {
+            return true;
+        }
+        let mut sheets = 0u128; // Geometry validation caps the job at 128 sheets.
+        for piece in state.ready.iter().filter(|p| p.created_by.is_some()) {
+            sheets |= 1 << piece.id.sheet_index;
+        }
+        (sheets.count_ones() as usize) < self.open_sheets
+    }
+
+    fn can_split(self, state: &State, piece: &Piece, split: &Split, job: &SawJob2D) -> bool {
+        let waiting = state.staged - usize::from(piece.created_by.is_some());
+        waiting + split.children.len() <= self.staged_pieces
+            || waiting + split.children.iter().filter(|p| !p.terminal(job)).count()
+                <= self.staged_pieces
+    }
 }
 
 // Ancestry operation IDs are trace-local. They do not change any future move;
@@ -342,6 +372,8 @@ fn initial(job: &SawJob2D, o: &SawPlanOptions2D) -> (State, Vec<SawWorkpiece2D>)
     (
         State {
             ready,
+            staged: 0,
+            peak_staged: 0,
             active_setup: None,
             used_accessories: 0,
             counts: SawCounts2D::default(),
@@ -424,6 +456,8 @@ fn apply(
     let distance = change.setup.distance;
     let mut next = State {
         ready: Vec::new(),
+        staged: state.staged - usize::from(piece.created_by.is_some()),
+        peak_staged: state.peak_staged,
         active_setup: Some(change.setup),
         used_accessories: change.used_accessories,
         counts: change.counts,
@@ -462,9 +496,11 @@ fn apply(
         child.created_by = Some(cut_id);
         records.push(record(&child, Some(piece.id), job, o.min_usable_side));
         if !child.terminal(job) {
+            next.staged += 1;
             next.ready.push(Rc::new(child));
         }
     }
+    next.peak_staged = next.peak_staged.max(next.staged);
     // Sorting references is cheap and makes enumeration independent of insertion order.
     next.ready.sort_by_key(|p| p.id);
     let segment = match split.cut.axis {
@@ -516,6 +552,7 @@ fn schedule_baseline_tree(
     o: &SawPlanOptions2D,
     explored: &mut usize,
     stops: StopLimits,
+    space: Workspace,
 ) -> Option<State> {
     if *explored == o.search.max_states {
         return None;
@@ -534,9 +571,13 @@ fn schedule_baseline_tree(
     let mut state = start.clone();
     while !state.ready.is_empty() {
         let mut best: Option<ScheduledMove> = None;
+        let can_open = space.can_open(&state);
         for (index, piece) in state.ready.iter().enumerate() {
             if !o.batch_across_sheets && piece.id.sheet_index != state.ready[0].id.sheet_index {
                 break;
+            }
+            if !can_open && piece.created_by.is_none() {
+                continue;
             }
             if *explored == o.search.max_states {
                 return None;
@@ -548,6 +589,9 @@ fn schedule_baseline_tree(
                 tree_splits.insert(piece.id, Rc::clone(&split));
                 split
             };
+            if !space.can_split(&state, piece, &split, job) {
+                continue;
+            }
             for edge in edges(piece, split.cut, o.machine, stops) {
                 if *explored == o.search.max_states {
                     return None;
@@ -577,13 +621,19 @@ struct BeamMove<'a> {
 }
 
 pub(super) fn plan(job: &SawJob2D, o: &SawPlanOptions2D) -> Result<SawPlan2D, SawPlanError2D> {
-    plan_with_stops(job, o, StopLimits::default())
+    plan_with_stops(
+        job,
+        o,
+        StopLimits::default(),
+        Workspace { open_sheets: usize::MAX, staged_pieces: usize::MAX },
+    )
 }
 
 pub(super) fn plan_with_stops(
     job: &SawJob2D,
     o: &SawPlanOptions2D,
     stops: StopLimits,
+    space: Workspace,
 ) -> Result<SawPlan2D, SawPlanError2D> {
     let (start, roots) = initial(job, o);
     let mut cache = SplitCache::default();
@@ -597,12 +647,15 @@ pub(super) fn plan_with_stops(
     let baseline_counts = baseline.counts;
     let baseline_effort_score = score(baseline_counts, o.weights);
     let mut explored_states = 0;
-    let scheduled = schedule_baseline_tree(&start, &baseline, job, o, &mut explored_states, stops);
-    let mut incumbent = baseline;
+    let scheduled =
+        schedule_baseline_tree(&start, &baseline, job, o, &mut explored_states, stops, space);
+    // The depth-first baseline still supplies a tree even when its original
+    // order exceeds rack capacity. Only feasible schedules may win.
+    let mut incumbent = (baseline.peak_staged <= space.staged_pieces).then_some(baseline);
     if let Some(scheduled) = scheduled
-        && compare(&scheduled, &incumbent, o).is_lt()
+        && incumbent.as_ref().is_none_or(|old| compare(&scheduled, old, o).is_lt())
     {
-        incumbent = scheduled;
+        incumbent = Some(scheduled);
     }
     let trim_budget = (o.search.max_states - explored_states) / 3;
     if trim_budget > 0
@@ -616,14 +669,22 @@ pub(super) fn plan_with_stops(
         match construct(&start, job, &options, true, stops) {
             Ok((trimmed, used)) => {
                 explored_states += used;
-                if let Some(grouped) =
-                    schedule_baseline_tree(&start, &trimmed, job, o, &mut explored_states, stops)
-                    && compare(&grouped, &incumbent, o).is_lt()
+                if let Some(grouped) = schedule_baseline_tree(
+                    &start,
+                    &trimmed,
+                    job,
+                    o,
+                    &mut explored_states,
+                    stops,
+                    space,
+                ) && incumbent.as_ref().is_none_or(|old| compare(&grouped, old, o).is_lt())
                 {
-                    incumbent = grouped;
+                    incumbent = Some(grouped);
                 }
-                if compare(&trimmed, &incumbent, o).is_lt() {
-                    incumbent = trimmed;
+                if trimmed.peak_staged <= space.staged_pieces
+                    && incumbent.as_ref().is_none_or(|old| compare(&trimmed, old, o).is_lt())
+                {
+                    incumbent = Some(trimmed);
                 }
             }
             Err(_) => explored_states += options.search.baseline_max_states,
@@ -644,9 +705,13 @@ pub(super) fn plan_with_stops(
         let mut dominance = (!o.batch_across_sheets).then(DominanceTable::default);
         let mut successors: Vec<BeamMove<'_>> = Vec::new();
         for state in &beam {
+            let can_open = space.can_open(state);
             for (index, piece) in state.ready.iter().enumerate() {
                 if !o.batch_across_sheets && piece.id.sheet_index != state.ready[0].id.sheet_index {
                     break;
+                }
+                if !can_open && piece.created_by.is_none() {
+                    continue;
                 }
                 if explored_states == o.search.max_states {
                     budget_exhausted = true;
@@ -654,6 +719,9 @@ pub(super) fn plan_with_stops(
                 }
                 let splits = cached_splits(job, piece, &mut cache);
                 for split in splits.iter() {
+                    if !space.can_split(state, piece, split, job) {
+                        continue;
+                    }
                     for edge in edges(piece, split.cut, o.machine, stops) {
                         if explored_states == o.search.max_states {
                             budget_exhausted = true;
@@ -663,8 +731,11 @@ pub(super) fn plan_with_stops(
                         let counts = transition(state, index, split.cut, edge, o).counts;
                         if state.ready.len() == 1 && split.children.iter().all(|p| p.terminal(job))
                         {
-                            if compare_counts(counts, incumbent.counts, o).is_lt() {
-                                incumbent = apply(state, index, split, edge, job, o);
+                            if incumbent
+                                .as_ref()
+                                .is_none_or(|old| compare_counts(counts, old.counts, o).is_lt())
+                            {
+                                incumbent = Some(apply(state, index, split, edge, job, o));
                             }
                         } else {
                             let key = if let Some(dominance) = dominance.as_mut() {
@@ -713,6 +784,7 @@ pub(super) fn plan_with_stops(
             .map(|m| apply(m.state, m.index, &m.split, m.edge, job, o))
             .collect();
     }
+    let incumbent = incumbent.ok_or(SawPlanError2D::NoLayout)?;
     let mut traces = Vec::new();
     let mut cursor = incumbent.trace.as_deref();
     while let Some(trace) = cursor {
