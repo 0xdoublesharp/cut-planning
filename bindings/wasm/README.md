@@ -32,4 +32,4 @@ Append `/web` for async initialization or `/nodejs` for synchronous Node.js.
 Load one variant per job. For example, a Node application with a layout can
 use `require('@0xdoublesharp/cut-planning-wasm/planning/nodejs')`.
 
-[Examples](https://github.com/0xdoublesharp/cut-planning/tree/main/examples) · [Native Node.js](https://www.npmjs.com/package/@0xdoublesharp/cut-planning)
+[Examples](https://github.com/0xdoublesharp/cut-planning/tree/main/examples) · [Native Node.js](https://www.npmjs.com/package/@0xdoublesharp/cut-planning) · [Saw and CNC benchmarks](https://github.com/0xdoublesharp/cut-planning#saw-and-cnc-benchmarks)

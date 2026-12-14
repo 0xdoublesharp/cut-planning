@@ -19,4 +19,4 @@ const job = solveWorkshop({
 require('node:fs').writeFileSync('cuts.html', renderSawGuide(job, 'mm'))
 ```
 
-[Examples](https://github.com/0xdoublesharp/cut-planning/tree/main/examples) · [WebAssembly](https://www.npmjs.com/package/@0xdoublesharp/cut-planning-wasm)
+[Examples](https://github.com/0xdoublesharp/cut-planning/tree/main/examples) · [WebAssembly](https://www.npmjs.com/package/@0xdoublesharp/cut-planning-wasm) · [Saw and CNC benchmarks](https://github.com/0xdoublesharp/cut-planning#saw-and-cnc-benchmarks)

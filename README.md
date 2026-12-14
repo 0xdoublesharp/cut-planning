@@ -73,6 +73,44 @@ contours. Use `solve_2d_indexed` and `SawJob2D::from_indexed` to preserve
 part identity when labels repeat. See the [Rust example](examples/saw_planner.rs)
 and [saw model](docs/two-d/saw-planner.md).
 
+## Saw and CNC benchmarks
+
+On the 10 plywood jobs both workflows could cut, Cut Planning used
+12 fewer sheets and 26 fewer passes. Its layout search took longer,
+but the resulting schedules saved an estimated 16.04 minutes across the batch.
+
+| Workflow | Output across paired jobs | Estimated machine time | Median solve per job |
+| --- | ---: | ---: | ---: |
+| Plywood · Cut Planning | 20 sheets, 229 passes | 93.01 min | 23.03 ms |
+| Plywood · rectpack + Cut Planning | 32 sheets, 255 passes | 109.05 min | 3.95 ms |
+| CNC · Cut Planning | 12 of 12 minimum-time routes | 1157.9 s | 0.08 ms |
+| CNC · OR-Tools CP-SAT | 10 of 12 minimum-time routes | 1166.3 s | 19.14 ms |
+
+<details>
+<summary>Workloads, machine settings and reproduction</summary>
+
+- **Plywood.** On 12 synthetic jobs, Cut Planning produced 12 valid schedules.
+  The scheduler could not cut two rectpack layouts. We excluded those jobs
+  from both totals. Each workflow used 2,440 × 1,220 mm sheets,
+  a 3 mm blade and the same table-saw scheduler with one sheet open. Cut
+  Planning prioritized sheet count, then time. rectpack 0.2.2 used
+  `GuillotineBssfSas` with merging off. Every schedule was replayed.
+- **CNC.** Each of 12 synthetic jobs had 6–17 operations, three tools and
+  precedence constraints. OR-Tools 9.15.6755 had 150 ms per solve. An
+  independent dynamic program checked the minimum time for each open route,
+  including tool changes and travel. Times are model estimates.
+- **Timing.** Apple M2 Max, one worker, one warm-up and five alternating
+  trials per job. Totals use per-job medians. Timers cover solver calls,
+  including the native Node.js binding, and exclude startup, Python model
+  construction, interprocess communication and replay.
+
+[Build the native package](docs/releasing.md), then run
+`uv run scripts/benchmark.py` with the same `CUT_PLANNING_DIST` setting.
+See the [jobs and reference solvers](scripts/benchmark.py) and
+[machine profile and replay](scripts/benchmark.cjs).
+
+</details>
+
 ## Migrating from Bin Packing 0.7
 
 Keep packing imports in Bin Packing 0.8. Move `plan1dCuts`, `plan2dCuts`,
