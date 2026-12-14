@@ -10,7 +10,8 @@ from pathlib import Path
 import os, runpy, tempfile
 
 report = runpy.run_path('../bin-packing/scripts/check-coverage.py')
-args = Namespace(toolchain='nightly', jobs=int(os.getenv('COMPUTE_JOBS', '2')),
+args = Namespace(toolchain=os.getenv('COVERAGE_TOOLCHAIN', report['DEFAULT_TOOLCHAIN']),
+                 jobs=int(os.getenv('COMPUTE_JOBS', '2')),
                  output_dir=Path(tempfile.mkdtemp(prefix='workshop-coverage.')),
                  target_dir=Path(os.environ['CARGO_TARGET_DIR']) / 'coverage',
                  min_lines=float(os.getenv('MIN_LINES', '99')),
