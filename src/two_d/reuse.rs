@@ -450,15 +450,29 @@ pub fn solve_2d_with_reuse(
     let mut candidate_solves = 1;
     let mut material_rejections = 0;
     let mut physical_rejections = 0;
+    // Non-slicing algorithms would all dispatch to Auto on a through-cut job.
+    let alternates = if options.guillotine_required {
+        [
+            TwoDAlgorithm::GuillotineBestLongSideFit,
+            TwoDAlgorithm::GuillotineMinAreaSplit,
+            TwoDAlgorithm::GuillotineMaxAreaSplit,
+        ]
+    } else {
+        [
+            TwoDAlgorithm::MaxRectsBottomLeft,
+            TwoDAlgorithm::MaxRectsContactPoint,
+            TwoDAlgorithm::Skyline,
+        ]
+    };
     for algorithm in [
         TwoDAlgorithm::Guillotine,
         TwoDAlgorithm::GuillotineBestShortSideFit,
         TwoDAlgorithm::GuillotineShorterLeftoverAxis,
         TwoDAlgorithm::GuillotineLongerLeftoverAxis,
-        TwoDAlgorithm::MaxRectsBottomLeft,
-        TwoDAlgorithm::MaxRectsContactPoint,
-        TwoDAlgorithm::Skyline,
-    ] {
+    ]
+    .into_iter()
+    .chain(alternates)
+    {
         if candidate_solves == reuse.max_candidate_solves {
             break;
         }

@@ -634,3 +634,17 @@ fn saw_mapping_and_geometry_reject_independent_certificate_tampering() {
         })
     ));
 }
+
+#[test]
+fn slicing_reuse_trials_are_distinct_even_when_the_baseline_is_a_variant() {
+    let order = job(20, 10, 10, 10, 0);
+    let options = TwoDOptions {
+        algorithm: TwoDAlgorithm::GuillotineBestLongSideFit,
+        guillotine_required: true,
+        ..Default::default()
+    };
+    let reuse = ReuseOptions2D { max_candidate_solves: 8, ..Default::default() };
+    let result = solve_2d_with_reuse(order.problem, options, &ReuseForecast2D::default(), &reuse)
+        .expect("cuttable baseline");
+    assert_eq!(result.candidate_solves, 7);
+}

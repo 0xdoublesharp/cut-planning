@@ -1678,3 +1678,51 @@ fn workshop_verifies_finishing_trims_after_shelf_separation() {
     let result = solve_workshop(&p, packing, &options).expect("allow the one-unit trim");
     assert_eq!(result.best.plan.counts.cuts, 2);
 }
+
+#[test]
+fn inventory_ignores_untrimmable_near_matches_without_buying_a_sheet() {
+    use cut_planning::two_d::reuse::*;
+    let material = Material { grade: "ply".into(), thickness: 18, grain: Grain::None };
+    for small in [0, 1, 40] {
+        let mut problem = strips(3, 1).problem;
+        problem.sheets[0].width = 1500;
+        problem.sheets[0].height = 900;
+        problem.demands[0].quantity = 1;
+        problem.demands[0].width = 1000;
+        if small > 0 {
+            problem.demands.push(RectDemand2D {
+                name: "small".into(),
+                width: 300,
+                height: 300,
+                quantity: 1,
+                can_rotate: false,
+            });
+        }
+        let mut available: Vec<_> = (0..small)
+            .map(|id| Remnant { id, material: material.clone(), width: 300 + id, height: 300 })
+            .collect();
+        for (id, width) in [(41, 1001), (42, 1040)] {
+            available.push(Remnant { id, material: material.clone(), width, height: 600 });
+        }
+        let order = InventoryOrder {
+            material: material.clone(),
+            kerf: 3,
+            available,
+            next_id: 43,
+            forecast: Default::default(),
+        };
+        for rotated in [false, true] {
+            if rotated {
+                problem.sheets.clear();
+                problem.demands[0].can_rotate = true;
+                problem.demands[0].width = 600;
+                problem.demands[0].height = 1000;
+            }
+            let result = solve_with_inventory(&problem, &order, &WorkshopOptions::default())
+                .expect("usable remnant");
+            assert_eq!(result.workshop.best.solution.total_cost, 0., "small={small}");
+            assert!(result.consumed.contains(&42));
+            assert!(result.available.iter().any(|r| r.id == 41));
+        }
+    }
+}

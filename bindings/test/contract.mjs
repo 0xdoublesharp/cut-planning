@@ -74,6 +74,13 @@ for (const [runtime, solver, planner] of [
     material:{grade:'A',thickness:18,grain:'x'},kerf:3,available:[],next_id:1
   });
   assert.deepEqual(inventory.consumed,[]);
+  const material = {grade:'A', thickness:18, grain:'x'};
+  const recovered = planner.solveWithInventory({sheets:[], demands:strips(1).problem.demands}, {
+    material, kerf:3, next_id:2,
+    available:[301,340].map((width,id) => ({id, material, width, height:600}))
+  });
+  assert.deepEqual(recovered.consumed,[1]);
+  assert.equal(recovered.available[0].id,0);
   const spaced = planner.solveSpaced(job.problem,[{left:3,right:3}]);
   assert.equal(spaced.solution.sheet_count,1);
   assert.throws(()=>planner.solveSpaced(job.problem,[]));

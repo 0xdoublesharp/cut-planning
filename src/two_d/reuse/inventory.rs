@@ -1,7 +1,7 @@
 use super::*;
 use crate::two_d::{
-    Sheet2D,
-    saw_plan::{WorkshopOptions, WorkshopPlan, solve_workshop},
+    RectDemand2D, Sheet2D,
+    saw_plan::{SawPlanError2D, WorkshopOptions, WorkshopPlan, solve_workshop},
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -80,6 +80,40 @@ pub struct InventoryPlan {
     pub forecast: ReuseEvaluation2D,
 }
 
+fn fits(d: &RectDemand2D, width: u32, height: u32, kerf: u32) -> bool {
+    let axis = |stock, part| remaining(stock, part, kerf, REMNANT_EDGE_RELIEF).is_some();
+    axis(width, d.width) && axis(height, d.height)
+        || d.can_rotate && axis(width, d.height) && axis(height, d.width)
+}
+
+// A remnant can fit a small demand but strand a sub-kerf trim on a larger
+// one. On physical failure retry once without ambiguous rows. Zero quantities
+// preserve the stock indices in the returned plan.
+fn schedule(
+    lot: &TwoDProblem,
+    fresh: usize,
+    options: &WorkshopOptions,
+) -> Result<WorkshopPlan, SawPlanError2D> {
+    let result = solve_workshop(lot, TwoDOptions::default(), options);
+    if !matches!(result, Err(SawPlanError2D::NonGuillotine { .. })) {
+        return result;
+    }
+    let mut retry = lot.clone();
+    let mut changed = false;
+    for stock in &mut retry.sheets[fresh..] {
+        let (w, h) = (stock.width, stock.height);
+        if lot.demands.iter().any(|d| fits(d, w, h, 0) && !fits(d, w, h, stock.kerf)) {
+            stock.quantity = Some(0);
+            changed = true;
+        }
+    }
+    if changed {
+        solve_workshop(&retry, TwoDOptions::default(), options).or(result)
+    } else {
+        result
+    }
+}
+
 /// Prefer an all-remnant plan over purchasing fresh stock, subject to explicit
 /// material and workshop limits. Identical sizes share one stock row and are
 /// consumed in input order. Up to 32 stock types are searched, including fresh
@@ -111,10 +145,6 @@ pub fn solve_with_inventory(
     {
         return Err(ReuseError2D::InvalidOption { field: "inventory" });
     }
-    let fits = |d: &crate::two_d::RectDemand2D, width, height| {
-        d.width <= width && d.height <= height
-            || d.can_rotate && d.height <= width && d.width <= height
-    };
     let mut groups = BTreeMap::<_, VecDeque<u32>>::new();
     for r in &order.available {
         if r.material != order.material || r.width.min(r.height) <= order.kerf.saturating_mul(2) {
@@ -123,7 +153,7 @@ pub fn solve_with_inventory(
         let largest = source
             .demands
             .iter()
-            .filter(|d| fits(d, r.width, r.height))
+            .filter(|d| fits(d, r.width, r.height, order.kerf))
             .map(|d| u64::from(d.width) * u64::from(d.height))
             .max();
         if let Some(area) = largest {
@@ -145,7 +175,7 @@ pub fn solve_with_inventory(
                 groups
                     .iter()
                     .map(|(key, _)| *key)
-                    .filter(|&(_, w, h)| fits(d, w, h))
+                    .filter(|&(_, w, h)| fits(d, w, h, order.kerf))
                     .min_by_key(|&(_, w, h)| u64::from(w) * u64::from(h))
             })
             .collect();
@@ -174,13 +204,13 @@ pub fn solve_with_inventory(
                 stock.quantity = Some(0);
             }
         }
-        solve_workshop(&recovered, TwoDOptions::default(), options).ok()
+        schedule(&recovered, fresh, options).ok()
     } else {
         None
     };
     let workshop = match free {
         Some(plan) => plan,
-        None => solve_workshop(&problem, TwoDOptions::default(), options)?,
+        None => schedule(&problem, fresh, options)?,
     };
     let result = &workshop.best;
     let mut consumed = Vec::new();
