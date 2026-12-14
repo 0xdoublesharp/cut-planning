@@ -1476,6 +1476,19 @@ fn fewer_sheets_can_take_more_passes_and_options_still_bind() {
 }
 
 #[test]
+fn rotation_search_cannot_consume_the_only_through_cut_trial() {
+    use cut_planning::two_d::{TwoDAlgorithm, TwoDOptions};
+    let problem = strips(3, 1).problem;
+    let mut options = WorkshopOptions::default();
+    options.limits.max_solves = 1;
+    let packing = TwoDOptions { algorithm: TwoDAlgorithm::RotationSearch, ..Default::default() };
+    let result = solve_workshop(&problem, packing.clone(), &options).expect("workshop baseline");
+    assert_eq!(result.steps.len(), 3);
+    let saw = solve_saw(&problem, packing, &options.limits, &options.saw).expect("saw baseline");
+    assert_eq!(saw.plan.counts.cuts, 3);
+}
+
+#[test]
 fn batched_grid_keeps_only_two_sheets_open() {
     let mut p = strips(3, 4).problem;
     p.sheets[0].width = 403;
