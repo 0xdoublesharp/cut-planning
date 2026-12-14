@@ -1,5 +1,7 @@
 import Std
 
+set_option warningAsError true
+
 namespace Workshop
 
 -- A missing contact is a positive gap to a face of the current rectangle.

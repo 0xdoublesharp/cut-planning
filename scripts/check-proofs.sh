@@ -16,6 +16,7 @@ lean_check() {
   (cd "$CUT_PLANNING_PROOFS" && elan run "$pin" lake env lean --run "$1")
 }
 elan run "$pin" lean -DwarningAsError=true proofs/Workshop.lean
+python3 -B scripts/check-remnant.py
 (cd "$dest" && tlapm --threads 2 Cutting.tla)
 tlc_model Workshop
 CUT_PLANNING_TRACE="$dest/cabinet.json" cargo test -p cut-planning --locked --test lean_certificates -- --nocapture
