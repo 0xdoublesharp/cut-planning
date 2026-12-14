@@ -45,6 +45,9 @@ fn project(
     if out.first() == out.last() {
         out.pop();
     }
+    if out.len() < 3 {
+        return Err(CncError::InvalidParameter("polygon path budget or degenerate ring"));
+    }
     Ok(out)
 }
 
@@ -120,11 +123,11 @@ pub fn plan_irregular(
                 for ring in component.holes.iter().chain([&component.exterior]) {
                     let points = project(ring, p, scale)?;
                     vertices += points.len();
-                    if points.len() < 3 || paths.len() >= 512 || vertices > 65536 {
-                        return Err(CncError::InvalidParameter(
-                            "polygon path budget or degenerate ring",
-                        ));
-                    }
+                    contours::check_budget(
+                        paths.len() + 1,
+                        || vertices,
+                        "polygon path budget or degenerate ring",
+                    )?;
                     let id = paths.len();
                     let mut path = Contour {
                         points,
@@ -153,10 +156,56 @@ pub fn plan_irregular(
             }
         }
         let plan = plan_contours(machine, &paths, profile)?;
-        if let Some(&i) = plan.route.order.last() {
-            profile.mounted_tool = Some(plan.paths[i].operation.tool);
-        }
+        profile.mounted_tool =
+            plan.route.order.last().map(|&i| plan.paths[i].operation.tool).or(profile.mounted_tool);
         sheets.push(NestedSheet { plan, placement_indices });
     }
     Ok(sheets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::irregular::Point2D;
+
+    #[test]
+    fn grid_membership_matches_a_concave_pocket_in_both_directions() {
+        let mut ring = [[1, 1], [6, 1], [6, 3], [3, 3], [3, 6], [1, 6]];
+        for _ in 0..2 {
+            for x in 0..=7 {
+                for y in 0..=7 {
+                    let expected =
+                        (1..=6).contains(&x) && (1..=6).contains(&y) && (x <= 3 || y <= 3);
+                    assert_eq!(inside([x, y], &ring), expected, "{x}, {y}");
+                }
+            }
+            ring.reverse();
+        }
+    }
+
+    #[test]
+    fn projected_paths_reject_curves_grid_overflow_and_fractional_vertices() {
+        let point = Point2D { x: 1., y: 2. };
+        let ring = Contour2D::Polygon {
+            vertices: vec![point, Point2D { x: 2., y: 2. }, Point2D { x: 1., y: 4. }, point],
+        };
+        let mut p = IrregularPlacement {
+            demand_index: 0,
+            x: 10.,
+            y: 10.,
+            mirrored: true,
+            rotation_degrees: 90.,
+        };
+        assert_eq!(project(&ring, &p, 1).expect("quarter turn"), [[8, 9], [8, 8], [6, 9]]);
+        p.rotation_degrees = 180.;
+        assert_eq!(project(&ring, &p, 1).expect("half turn"), [[11, 8], [12, 8], [11, 6]]);
+        assert!(project(&Contour2D::Circle { center: point, radius: 1. }, &p, 1).is_err());
+        assert!(project(&ring, &p, u32::MAX).is_err());
+        let thin = Contour2D::Polygon {
+            vertices: vec![point, Point2D { x: 5., y: 2. }, Point2D { x: 1., y: 2.000_000_1 }],
+        };
+        assert!(project(&thin, &p, 1).is_err());
+        p.rotation_degrees = 45.;
+        assert!(project(&ring, &p, 1).is_err());
+    }
 }

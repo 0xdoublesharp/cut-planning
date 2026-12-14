@@ -261,6 +261,37 @@ fn large_contours_improve_tool_and_travel_overhead() {
 }
 
 #[test]
+fn reversible_contours_never_lose_to_their_fixed_entry_route() {
+    use cut_planning::two_d::cnc::{Contour, plan_contours};
+    for offset in 0..8 {
+        let mut contours: Vec<_> = (0..24)
+            .map(|i| {
+                let x = (37 * i + offset * 17) % 101;
+                let y = (29 * i + offset * 3) % 83;
+                Contour {
+                    points: vec![[x, y], [x + 17, y + 3]],
+                    tools: vec![0],
+                    ..Default::default()
+                }
+            })
+            .collect();
+        for engage_seconds in [1., 1e26] {
+            let m = Machine { engage_seconds, ..machine(2.) };
+            for path in &mut contours {
+                path.reversible = false;
+            }
+            let fixed = plan_contours(&m, &contours, Default::default()).expect("fixed");
+            for path in &mut contours {
+                path.reversible = true;
+            }
+            let free = plan_contours(&m, &contours, Default::default()).expect("reversible");
+            assert_eq!(free.route.order.len(), contours.len());
+            assert!(free.route.total_seconds <= fixed.route.total_seconds);
+        }
+    }
+}
+
+#[test]
 fn mixed_clearance_needs_wide_gap_only_beside_wide_parts() {
     let mut problem = job();
     problem.sheets[0].width = 820;
@@ -398,6 +429,29 @@ fn validated_nested_polygons_cut_inner_part_before_hole_and_release() {
                 .is_err()
         );
     }
+    for tools in [vec![], vec![vec![], vec![0]], vec![vec![0; 9], vec![0]], vec![vec![2], vec![0]]]
+    {
+        assert!(matches!(
+            plan_irregular(&source, &solution, &machine(0.), &tools, 1, Default::default()),
+            Err(CncError::InvalidParameter(_))
+        ));
+    }
+    let mut separate = source.clone();
+    separate.bins[0].shape = serde_json::from_value(square(200.)).expect("large sheet");
+    separate.demands[1].shape = serde_json::from_value(square(95.)).expect("outside");
+    let side = solve_irregular(separate.clone(), Default::default()).expect("side by side");
+    let outside = plan_irregular(&separate, &side, &machine(0.), &tools, 1, Default::default())
+        .expect("part outside pocket");
+    let hole = outside[0].plan.paths.iter().find(|p| p.operation.distance == 320.).expect("hole");
+    assert!(hole.operation.after.is_empty());
+
+    let mut excess = source.clone();
+    excess.demands[1].quantity = 6;
+    let partial = solve_irregular(excess.clone(), Default::default()).expect("incomplete nest");
+    assert!(matches!(
+        plan_irregular(&excess, &partial, &machine(0.), &tools, 1, Default::default()),
+        Err(CncError::InvalidParameter(_))
+    ));
     solution.layouts[0].placements[0].x = 1000.;
     assert!(
         plan_irregular(&source, &solution, &machine(0.), &tools, 1, Default::default()).is_err()
@@ -573,4 +627,114 @@ fn off_origin_quarter_turn_stays_on_the_machining_grid() {
         plan_irregular(&source, &solution, &machine(0.), &[vec![0]], 10_000, Default::default())
             .expect("on grid");
     assert_eq!(sheets[0].plan.paths[0].operation.distance, 4_000_000.);
+}
+
+#[test]
+fn reject_invalid_calibration_and_overflow_before_returning_a_route() {
+    use cut_planning::two_d::cnc::{MotionProfile, plan_profiled_route};
+    let m = machine(1.);
+    for bad in [
+        Machine { tools: vec![], ..m.clone() },
+        Machine { engage_seconds: f64::NAN, ..m.clone() },
+        Machine { change_seconds: -1., ..m.clone() },
+        Machine { tools: vec![Tool { feed_per_minute: 0., clearance: 0 }], ..m.clone() },
+        Machine { tools: vec![Tool { feed_per_minute: f64::INFINITY, clearance: 0 }], ..m.clone() },
+    ] {
+        assert!(matches!(plan_route(&bad, &[]), Err(CncError::InvalidParameter(_))));
+    }
+    for profile in [
+        MotionProfile { rapid_acceleration: Some(0.), ..Default::default() },
+        MotionProfile { rapid_acceleration: Some(f64::NAN), ..Default::default() },
+        MotionProfile { load_seconds: -1., ..Default::default() },
+        MotionProfile { load_seconds: f64::INFINITY, ..Default::default() },
+        MotionProfile { mounted_tool: Some(2), ..Default::default() },
+    ] {
+        assert_eq!(
+            plan_profiled_route(&m, &[point(0, 0)], profile),
+            Err(CncError::InvalidParameter("motion profile"))
+        );
+    }
+    let huge = Machine { engage_seconds: f64::MAX, ..m };
+    assert!(matches!(
+        plan_route(&huge, &[point(0, 0), point(1, 0)]),
+        Err(CncError::InvalidParameter(_))
+    ));
+    let mut two = job();
+    two.sheets[0].width = 6;
+    two.sheets[0].height = 3;
+    two.sheets[0].quantity = Some(2);
+    assert_eq!(
+        solve_cnc(
+            two,
+            Default::default(),
+            &Default::default(),
+            &huge,
+            &[vec![point(0, 0)], vec![point(0, 0)]]
+        ),
+        Err(CncError::InvalidParameter("total time overflow"))
+    );
+}
+
+#[test]
+fn reject_missing_and_oversized_operation_templates() {
+    let m = machine(1.);
+    let p = point(1, 0);
+    for after in [vec![1], vec![0, 0]] {
+        assert!(matches!(
+            plan_route(&m, &[Operation { after, ..p.clone() }]),
+            Err(CncError::InvalidOperation { reason: "prerequisite index", .. })
+        ));
+    }
+    for templates in [
+        vec![vec![p.clone()]],
+        vec![vec![], vec![p.clone()]],
+        vec![vec![p.clone(); 512], vec![p.clone()]],
+    ] {
+        assert!(matches!(
+            solve_cnc(job(), Default::default(), &Default::default(), &m, &templates),
+            Err(CncError::InvalidParameter(_))
+        ));
+    }
+}
+
+#[test]
+fn common_cuts_require_one_matching_reversible_pair() {
+    use cut_planning::two_d::cnc::{Contour, plan_contours};
+    let m = machine(1.);
+    let a = Contour {
+        tools: vec![0],
+        points: vec![[0, 0], [3, 4]],
+        reversible: true,
+        common_line: Some("joint".into()),
+        ..Default::default()
+    };
+    let run = |paths: &[Contour]| plan_contours(&m, paths, Default::default());
+    for points in [a.points.clone(), vec![[3, 4], [0, 0]]] {
+        let plan = run(&[a.clone(), Contour { points, ..a.clone() }]).expect("same line");
+        assert_eq!(plan.saved_distance, 5.);
+        assert_eq!(plan.paths.len(), 1);
+        assert_eq!(plan.paths[0].sources, [0, 1]);
+    }
+    for second in [
+        Contour { points: vec![[1, 0], [4, 4]], ..a.clone() },
+        Contour { points: vec![[0, 0], [2, 1], [3, 4]], ..a.clone() },
+        Contour { common_line: Some(String::new()), ..a.clone() },
+        Contour { after: vec![1], ..a.clone() },
+        Contour { after: vec![0, 0, 0], ..a.clone() },
+        Contour { closed: true, points: vec![[0, 0], [1, 1], [0, 0]], ..a.clone() },
+        Contour { tools: vec![0; 9], ..a.clone() },
+        Contour { tools: vec![2], ..a.clone() },
+    ] {
+        assert!(matches!(
+            run(&[a.clone(), second]),
+            Err(CncError::InvalidOperation { index: 1, .. })
+        ));
+    }
+    assert!(matches!(run(&vec![a.clone(); 3]), Err(CncError::InvalidOperation { index: 2, .. })));
+    assert!(matches!(
+        run(&vec![a.clone(); 513]),
+        Err(CncError::InvalidParameter("contour budget"))
+    ));
+    let long = Contour { points: (0..=65536).map(|x| [x, 0]).collect(), common_line: None, ..a };
+    assert!(matches!(run(&[long]), Err(CncError::InvalidParameter("contour budget"))));
 }

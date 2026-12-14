@@ -142,7 +142,8 @@ impl DominanceTable {
             self.units = new_units;
         } else {
             let units = 16 + key.ready.iter().map(|p| 8 + p.parts.len()).sum::<usize>() + 5;
-            if self.entries.len() == 4096 || units > 65536usize.saturating_sub(self.units) {
+            // Each key costs at least 21 units, so the unit cap also bounds key count.
+            if units > 65536usize.saturating_sub(self.units) {
                 self.saturated = true;
                 return true;
             }
@@ -864,6 +865,49 @@ mod tests {
     }
 
     #[test]
+    fn split_cache_capacity_only_affects_reuse() {
+        use crate::two_d::{RectDemand2D, Sheet2D, TwoDProblem, solve_2d_indexed};
+        let problem = TwoDProblem {
+            sheets: vec![Sheet2D {
+                name: "stock".into(),
+                width: 20,
+                height: 20,
+                kerf: 0,
+                cost: 1.,
+                quantity: Some(1),
+                edge_kerf_relief: false,
+            }],
+            demands: vec![RectDemand2D {
+                name: "half".into(),
+                width: 10,
+                height: 20,
+                quantity: 2,
+                can_rotate: false,
+            }],
+        };
+        let packed = solve_2d_indexed(&problem, Default::default()).expect("two halves");
+        let job = SawJob2D::from_indexed(&problem, &packed);
+        let root = &initial(&job, &Default::default()).0.ready[0];
+        let mut cache = SplitCache::default();
+        let expected = cached_splits(&job, root, &mut cache);
+        assert_eq!(expected.len(), 1);
+        assert!(Rc::ptr_eq(&expected, &cached_splits(&job, root, &mut cache)));
+        let size = cache.units;
+        cache.entries.clear();
+        cache.units = 65536 - size + 1;
+        assert_eq!(cached_splits(&job, root, &mut cache)[0].cut.band, expected[0].cut.band);
+        assert!(cache.entries.is_empty());
+        cache.units = 0;
+        for x in 1..=4096 {
+            let mut id = root.id;
+            id.bounds.x = x;
+            cache.entries.insert(id, Rc::default());
+        }
+        assert_eq!(cached_splits(&job, root, &mut cache)[0].cut.band, expected[0].cut.band);
+        assert!(!cache.entries.contains_key(&root.id));
+    }
+
+    #[test]
     fn key_distinguishes_every_future_constraint_even_for_equal_dimensions() {
         let original = key();
         for mutation in 0..8 {
@@ -892,6 +936,16 @@ mod tests {
         assert!(table.admit(&key, turns));
         assert!(!table.admit(&key, cuts));
         assert_eq!(table.entries[&key].len(), 2);
+        // Fill the remaining space. An incomparable state must still be explored,
+        // without evicting or recording a partial frontier.
+        let mut filling = key.clone();
+        filling.ready[0].parts = vec![0; 65536 - table.units - 29];
+        assert!(table.admit(&filling, cuts));
+        assert_eq!(table.units, 65536);
+        let setup = SawCounts2D { initial_setups: 1, ..Default::default() };
+        assert!(table.admit(&key, setup));
+        assert_eq!(table.entries[&key], [cuts, turns]);
+        assert!(table.saturated);
         let mut oversized = key.clone();
         oversized.ready[0].parts = vec![0; 65536];
         assert!(table.admit(&oversized, cuts));

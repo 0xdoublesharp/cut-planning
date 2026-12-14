@@ -208,21 +208,8 @@ fn forecast_reranking_improves_fulfillment_within_baseline_material_ceilings() {
         ..Default::default()
     };
     let reuse = ReuseOptions2D { max_candidate_solves: 8, ..Default::default() };
-    let started = std::time::Instant::now();
     let result = solve_2d_with_reuse(current.problem.clone(), options.clone(), &future, &reuse)
         .expect("reranked physical solve");
-    eprintln!(
-        "reuse fixture elapsed={:?} baseline={} selected={} sheets={} cost={} solves={} material_rejections={} physical_rejections={} algorithm={}",
-        started.elapsed(),
-        result.baseline_evaluation.weighted_fulfillment,
-        result.evaluation.weighted_fulfillment,
-        result.solution.sheet_count,
-        result.solution.total_cost,
-        result.candidate_solves,
-        result.material_rejections,
-        result.physical_rejections,
-        result.solution.algorithm
-    );
     assert_eq!(result.baseline_evaluation.fulfilled_counts, vec![0]);
     assert!(result.evaluation.fulfilled_counts[0] >= 1);
     assert_eq!(result.solution.sheet_count, 1);
@@ -647,4 +634,76 @@ fn slicing_reuse_trials_are_distinct_even_when_the_baseline_is_a_variant() {
     let result = solve_2d_with_reuse(order.problem, options, &ReuseForecast2D::default(), &reuse)
         .expect("cuttable baseline");
     assert_eq!(result.candidate_solves, 7);
+}
+
+#[test]
+fn forecast_ties_use_larger_area_and_squares_have_no_second_orientation() {
+    let mut parts = forecast(4, 4, 1, 1.);
+    parts.demands[0].can_rotate = true;
+    parts.demands.push(ForecastPart2D {
+        width: 5,
+        height: 5,
+        quantity: 1,
+        weight: 1.,
+        can_rotate: true,
+    });
+    parts.demands.push(ForecastPart2D {
+        width: 6,
+        height: 6,
+        quantity: 1,
+        weight: 1.,
+        can_rotate: true,
+    });
+    let result =
+        evaluate_reuse(&job(10, 5, 5, 5, 0), &parts, &Default::default()).expect("one offcut");
+    assert_eq!(result.fulfilled_counts, [0, 1, 0]);
+}
+
+#[test]
+fn candidate_selection_never_trades_current_copies_for_future_value() {
+    let mut p = job(10, 10, 1, 1, 0).problem;
+    let (mut rejected, mut physical, mut improved) = (0, 0, 0);
+    for (offset, supply, slicing) in
+        [(1, Some(1), true), (4, None, true), (9, Some(1), true), (18, Some(1), false)]
+    {
+        p.demands = (0..5)
+            .map(|i| RectDemand2D {
+                name: i.to_string(),
+                width: 2 + (i * 5 + offset) % 7,
+                height: 2 + (i * 3 + offset * 5) % 6,
+                quantity: 1,
+                can_rotate: true,
+            })
+            .collect();
+        p.sheets[0].quantity = supply;
+        let opts = TwoDOptions {
+            algorithm: if supply.is_some() {
+                TwoDAlgorithm::NextFitDecreasingHeight
+            } else {
+                TwoDAlgorithm::Auto
+            },
+            guillotine_required: slicing,
+            seed: Some(0),
+            ..Default::default()
+        };
+        let base = cut_planning::two_d::solve_2d(p.clone(), opts.clone()).expect("shelf");
+        let result = solve_2d_with_reuse(
+            p.clone(),
+            opts,
+            &forecast(3, 3, 2, 1.),
+            &ReuseOptions2D { max_candidate_solves: 8, ..Default::default() },
+        )
+        .expect("physical shelf");
+        let count = |s: &cut_planning::two_d::TwoDSolution| {
+            s.unplaced.iter().map(|u| u.quantity).sum::<usize>()
+        };
+        assert!(count(&result.solution) <= count(&base));
+        assert!(result.solution.sheet_count <= base.sheet_count);
+        improved += usize::from(count(&result.solution) < count(&base));
+        rejected += result.material_rejections;
+        physical += result.physical_rejections;
+    }
+    assert!(physical > 0);
+    assert!(improved > 0);
+    assert!(rejected > 0);
 }

@@ -212,10 +212,8 @@ fn schedule_layout(
         }
         let route =
             route::schedule(&Timing::new(machine, profile.unwrap_or_default())?, &operations)?;
-        if let Some(p) = &mut profile
-            && let Some(&last) = route.order.last()
-        {
-            p.mounted_tool = Some(operations[last].tool);
+        if let Some(p) = &mut profile {
+            p.mounted_tool = route.order.last().map(|&i| operations[i].tool).or(p.mounted_tool);
         }
         total_seconds += route.total_seconds;
         sheets.push(SheetPlan { operations, placement_indices, route });

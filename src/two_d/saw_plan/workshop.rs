@@ -261,20 +261,23 @@ pub fn pass_lower_bound(solution: &TwoDSolution) -> usize {
         .sum()
 }
 
-fn cuts(plan: &SawPlan2D) -> impl Iterator<Item = &SawOperation2D> {
-    plan.operations.iter().filter(|op| matches!(op.action, SawAction2D::Cut { .. }))
+fn cuts(plan: &SawPlan2D) -> impl Iterator<Item = (&SawOperation2D, &[WorkpieceId2D])> {
+    plan.operations.iter().filter_map(|op| match &op.action {
+        SawAction2D::Cut { children, .. } => Some((op, children.as_slice())),
+        _ => None,
+    })
 }
 
 fn staging(plan: &SawPlan2D) -> (usize, usize) {
     let mut remaining = vec![0; plan.sheet_views.len()];
     let mut pending = BTreeSet::new();
-    for op in cuts(plan) {
+    for (op, _) in cuts(plan) {
         remaining[op.workpiece.sheet_index] += 1;
         pending.insert(op.workpiece);
     }
     let mut open = BTreeSet::new();
     let (mut peak, mut staged, mut waiting) = (0, 0, 0usize);
-    for op in cuts(plan) {
+    for (op, children) in cuts(plan) {
         let sheet = op.workpiece.sheet_index;
         open.insert(sheet);
         peak = peak.max(open.len());
@@ -285,9 +288,7 @@ fn staging(plan: &SawPlan2D) -> (usize, usize) {
         if op.depends_on.is_some() {
             waiting -= 1;
         }
-        if let SawAction2D::Cut { children, .. } = &op.action {
-            waiting += children.iter().filter(|c| pending.contains(c)).count();
-        }
+        waiting += children.iter().filter(|c| pending.contains(c)).count();
         staged = staged.max(waiting);
     }
     (peak, staged)
@@ -310,13 +311,11 @@ fn guide(plan: &SawPlan2D) -> Vec<GuideStep> {
             )
         })
         .collect();
-    for (i, op) in cuts(plan).enumerate() {
+    for (i, (op, children)) in cuts(plan).enumerate() {
         let pass = i + 1;
         pieces.get_mut(&op.workpiece).expect("consumed piece").next_pass = Some(pass);
-        if let SawAction2D::Cut { children, .. } = &op.action {
-            for (child, suffix) in children.iter().zip(["A", "B"]) {
-                pieces.get_mut(child).expect("cut output").label = format!("{pass}{suffix}");
-            }
+        for (child, suffix) in children.iter().zip(["A", "B"]) {
+            pieces.get_mut(child).expect("cut output").label = format!("{pass}{suffix}");
         }
     }
     let (mut setting, mut rotation, mut changed) = (None, None, false);
@@ -541,4 +540,39 @@ fn rank_layouts(
             }
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frontier_entry_cannot_hide_a_worse_dimension() {
+        let baseline = Tradeoff {
+            sheets: 1,
+            cost: 2.,
+            waste: 3,
+            cuts: 4,
+            setups: 5,
+            effort: 6.,
+            total_seconds: Some(7.),
+            open: 1,
+            staged: 2,
+        };
+        assert!(baseline.no_worse(&baseline));
+        for worse in [
+            Tradeoff { sheets: 2, ..baseline },
+            Tradeoff { cost: 3., ..baseline },
+            Tradeoff { waste: 4, ..baseline },
+            Tradeoff { cuts: 5, ..baseline },
+            Tradeoff { setups: 6, ..baseline },
+            Tradeoff { effort: 7., ..baseline },
+            Tradeoff { total_seconds: Some(8.), ..baseline },
+            Tradeoff { open: 2, ..baseline },
+            Tradeoff { staged: 3, ..baseline },
+        ] {
+            assert!(baseline.no_worse(&worse));
+            assert!(!worse.no_worse(&baseline));
+        }
+    }
 }

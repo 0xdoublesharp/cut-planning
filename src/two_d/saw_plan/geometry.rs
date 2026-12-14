@@ -21,6 +21,7 @@ pub(super) fn validate(job: &SawJob2D, options: &SawPlanOptions2D) -> Result<(),
     {
         return Err(mapping(job.layouts.len(), "one stock and demand map is required per layout"));
     }
+    let mut blade_kerf = None;
     let mut stock_counts = vec![0usize; problem.sheets.len()];
     let mut demand_counts = vec![0usize; problem.demands.len()];
     for (sheet_index, layout) in job.layouts.iter().enumerate() {
@@ -33,9 +34,7 @@ pub(super) fn validate(job: &SawJob2D, options: &SawPlanOptions2D) -> Result<(),
         if stock.quantity.is_some_and(|q| stock_counts[stock_index] > q) {
             return Err(mapping(sheet_index, "stock inventory exceeded"));
         }
-        if let Some(&first) = job.stock_indices.first()
-            && problem.sheets.get(first).is_some_and(|s| s.kerf != stock.kerf)
-        {
+        if *blade_kerf.get_or_insert(stock.kerf) != stock.kerf {
             return Err(mapping(sheet_index, "mixed blade kerfs require separate jobs"));
         }
         if layout.width != stock.width || layout.height != stock.height {
@@ -162,7 +161,8 @@ pub(super) fn cut_candidates(job: &SawJob2D, piece: &Piece) -> Vec<Cut> {
             }
             let start = blade_start.max(i64::from(lo));
             let end = blade_end.min(i64::from(hi));
-            if start > end || start >= i64::from(hi) || end <= i64::from(lo) {
+            // Each band touches a part in this piece, so clipping cannot reverse it.
+            if start >= i64::from(hi) || end <= i64::from(lo) {
                 continue;
             }
             let start = start as u32;

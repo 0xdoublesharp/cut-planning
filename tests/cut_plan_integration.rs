@@ -124,8 +124,6 @@ fn one_d_simple_sequence() {
     let solution =
         cut_planning::one_d::solve_1d(problem.clone(), OneDOptions::default()).expect("solve");
 
-    // Verify all three cuts fit on one bar (45 + 45 + 30 = 120 > 100, so
-    // the solver may spread them over 2 bars). We care about totals.
     let options = CutPlanOptions1D { preset: CutPlanPreset1D::ChopSaw, ..Default::default() };
     let plan = plan_cuts_1d(&problem, &solution, &options).expect("plan");
 
@@ -133,6 +131,26 @@ fn one_d_simple_sequence() {
     let total_resets: usize = plan.bar_plans.iter().map(|b| b.num_fence_resets).sum();
 
     assert_eq!(total_cuts, 3, "expected 3 cuts total");
+    assert_eq!(plan.bar_plans.len(), 2);
+    let rejected = |s| assert!(plan_cuts_1d(&problem, s, &options).is_err());
+    let mut altered = solution.clone();
+    altered.stock_count += 1;
+    rejected(&altered);
+    let mut altered = solution.clone();
+    altered.layouts[0].waste += 1;
+    rejected(&altered);
+    let mut altered = solution.clone();
+    altered.layouts[0].cuts.pop();
+    rejected(&altered);
+    let mut altered = solution.clone();
+    altered.unplaced = altered.layouts.drain(..).flat_map(|l| l.cuts).collect();
+    altered.stock_count = 0;
+    assert!(plan_cuts_1d(&problem, &altered, &options).expect("unplaced").bar_plans.is_empty());
+    altered.layouts = solution.layouts.clone();
+    altered.stock_count = altered.layouts.len();
+    altered.layouts[0].cuts.clear();
+    altered.unplaced = solution.layouts[0].cuts.clone();
+    rejected(&altered);
     // Two distinct lengths → at most 2 resets per bar (each new length forces
     // a reset when first encountered). Across all bars, total resets ≥ 1.
     // The exact count depends on how many bars the solver allocates; guard
@@ -225,7 +243,7 @@ fn two_d_table_saw_rejects_non_guillotine() {
     let options = CutPlanOptions2D { preset: CutPlanPreset2D::TableSaw, ..Default::default() };
     let result = plan_cuts_2d(&solution, &options);
     assert!(
-        matches!(result, Err(CutPlanError::NonGuillotineNotCuttable { .. })),
+        matches!(result, Err(CutPlanError::NonGuillotineNotCuttable { ref sheet_name }) if sheet_name=="s"),
         "expected NonGuillotineNotCuttable, got {result:?}",
     );
 }
@@ -249,6 +267,7 @@ fn two_d_cnc_router_handles_non_guillotine() {
 
     // Must have at least one ToolUp and one Travel step.
     assert!(sheet.num_tool_ups > 0, "expected at least one ToolUp");
+    assert!(sheet.travel_distance > 0);
     let has_travel = sheet.steps.iter().any(|s| matches!(s, CutStep2D::Travel { .. }));
     assert!(has_travel, "expected at least one Travel step");
     let has_tool_down = sheet.steps.iter().any(|s| matches!(s, CutStep2D::ToolDown));

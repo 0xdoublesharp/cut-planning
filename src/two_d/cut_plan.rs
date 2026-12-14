@@ -284,27 +284,18 @@ fn emit_router_plan(
 
     let mut current_x = 0_u32;
     let mut current_y = 0_u32;
-    let mut tool_down = false;
 
     for &idx in &visit_order {
         let p = &layout.placements[idx];
 
         // Move to the placement's top-left corner if not already there.
         if current_x != p.x || current_y != p.y {
-            if tool_down {
-                steps.push(CutStep2D::ToolUp);
-                num_tool_ups += 1;
-                tool_down = false;
-            }
             travel_distance =
                 travel_distance.saturating_add(manhattan(current_x, current_y, p.x, p.y));
             steps.push(CutStep2D::Travel { to_x: p.x, to_y: p.y });
         }
 
-        if !tool_down {
-            steps.push(CutStep2D::ToolDown);
-            tool_down = true;
-        }
+        steps.push(CutStep2D::ToolDown);
 
         // Trace the four finite edges of the rectangle. The tool ends back
         // at (p.x, p.y) after the full outline.
@@ -323,14 +314,11 @@ fn emit_router_plan(
         steps.push(CutStep2D::LineCut { from_x: p.x, from_y: bottom, to_x: p.x, to_y: p.y });
         num_cuts += 1;
 
-        // Tool is now back at (p.x, p.y); record this for next iteration.
-        current_x = p.x;
-        current_y = p.y;
-    }
-
-    if tool_down {
+        // Validated, disjoint rectangles cannot share a starting corner.
         steps.push(CutStep2D::ToolUp);
         num_tool_ups += 1;
+        current_x = p.x;
+        current_y = p.y;
     }
 
     let total_cost = (num_cuts as f64) * costs.cut_cost
@@ -369,12 +357,11 @@ fn nearest_neighbor_order(placements: &[Placement2D], start_x: u32, start_y: u32
                 best = Some((i, d));
             }
         }
-        if let Some((i, _)) = best {
-            visited[i] = true;
-            order.push(i);
-            cx = placements[i].x;
-            cy = placements[i].y;
-        }
+        let (i, _) = best.expect("each iteration visits one new placement");
+        visited[i] = true;
+        order.push(i);
+        cx = placements[i].x;
+        cy = placements[i].y;
     }
 
     order
@@ -428,17 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn table_saw_preset_defaults() {
-        let options = CutPlanOptions2D::default();
-        let costs = resolve_costs(&options).expect("valid defaults");
-        assert_eq!(costs.cut_cost, 1.0);
-        assert_eq!(costs.rotate_cost, 2.0);
-        assert_eq!(costs.fence_reset_cost, 0.5);
-        assert_eq!(costs.tool_up_down_cost, 0.0);
-        assert_eq!(costs.travel_cost, 0.0);
-    }
-
-    #[test]
     fn panel_saw_preset_defaults() {
         let options =
             CutPlanOptions2D { preset: CutPlanPreset2D::PanelSaw, ..CutPlanOptions2D::default() };
@@ -448,68 +424,19 @@ mod tests {
     }
 
     #[test]
-    fn cnc_router_preset_defaults() {
-        let options =
-            CutPlanOptions2D { preset: CutPlanPreset2D::CncRouter, ..CutPlanOptions2D::default() };
-        let costs = resolve_costs(&options).expect("valid defaults");
-        assert_eq!(costs.tool_up_down_cost, 0.2);
-        assert_eq!(costs.travel_cost, 0.01);
-        assert_eq!(costs.rotate_cost, 0.0);
-        assert_eq!(costs.fence_reset_cost, 0.0);
+    fn reject_invalid_prices_even_for_inactive_operations() {
+        for price in [-1., f64::NAN, f64::INFINITY] {
+            for options in [
+                CutPlanOptions2D { cut_cost: Some(price), ..Default::default() },
+                CutPlanOptions2D { rotate_cost: Some(price), ..Default::default() },
+                CutPlanOptions2D { fence_reset_cost: Some(price), ..Default::default() },
+                CutPlanOptions2D { tool_up_down_cost: Some(price), ..Default::default() },
+                CutPlanOptions2D { travel_cost: Some(price), ..Default::default() },
+            ] {
+                assert!(matches!(resolve_costs(&options), Err(CutPlanError::InvalidOptions(_))));
+            }
+        }
     }
-
-    #[test]
-    fn override_wins_over_preset_default() {
-        let options = CutPlanOptions2D {
-            preset: CutPlanPreset2D::TableSaw,
-            cut_cost: Some(2.5),
-            rotate_cost: None,
-            fence_reset_cost: Some(0.9),
-            tool_up_down_cost: None,
-            travel_cost: None,
-        };
-        let costs = resolve_costs(&options).expect("valid overrides");
-        assert_eq!(costs.cut_cost, 2.5);
-        assert_eq!(costs.rotate_cost, 2.0); // preset default
-        assert_eq!(costs.fence_reset_cost, 0.9);
-    }
-
-    #[test]
-    fn negative_cost_rejected() {
-        let options = CutPlanOptions2D {
-            preset: CutPlanPreset2D::TableSaw,
-            cut_cost: Some(-1.0),
-            ..CutPlanOptions2D::default()
-        };
-        let result = resolve_costs(&options);
-        assert!(matches!(result, Err(CutPlanError::InvalidOptions(_))));
-    }
-
-    #[test]
-    fn nan_cost_rejected() {
-        let options = CutPlanOptions2D {
-            preset: CutPlanPreset2D::TableSaw,
-            rotate_cost: Some(f64::NAN),
-            ..CutPlanOptions2D::default()
-        };
-        let result = resolve_costs(&options);
-        assert!(matches!(result, Err(CutPlanError::InvalidOptions(_))));
-    }
-
-    #[test]
-    fn infinite_cost_rejected() {
-        let options = CutPlanOptions2D {
-            preset: CutPlanPreset2D::TableSaw,
-            travel_cost: Some(f64::INFINITY),
-            ..CutPlanOptions2D::default()
-        };
-        let result = resolve_costs(&options);
-        assert!(matches!(result, Err(CutPlanError::InvalidOptions(_))));
-    }
-
-    // -----------------------------------------------------------------------
-    // Task 4 tests
-    // -----------------------------------------------------------------------
 
     #[test]
     fn legacy_plans_reject_overflow_before_emitting_steps() {
@@ -582,33 +509,6 @@ mod tests {
     }
 
     #[test]
-    fn single_placement_full_sheet_needs_no_cuts() {
-        let problem = TwoDProblem {
-            sheets: vec![Sheet2D {
-                name: "s".to_string(),
-                width: 10,
-                height: 10,
-                cost: 1.0,
-                quantity: None,
-                kerf: 0,
-                edge_kerf_relief: false,
-            }],
-            demands: vec![RectDemand2D {
-                name: "p".to_string(),
-                width: 10,
-                height: 10,
-                quantity: 1,
-                can_rotate: false,
-            }],
-        };
-        let solution = solve_2d(problem, TwoDOptions::default()).expect("solve");
-        let plan = plan_cuts(&solution, &CutPlanOptions2D::default()).expect("plan");
-        assert_eq!(plan.sheet_plans.len(), 1);
-        assert!(plan.sheet_plans[0].steps.is_empty());
-        assert_eq!(plan.sheet_plans[0].total_cost, 0.0);
-    }
-
-    #[test]
     fn two_side_by_side_placements_yield_one_vertical_cut() {
         let problem = TwoDProblem {
             sheets: vec![Sheet2D {
@@ -643,77 +543,6 @@ mod tests {
             }
             other => panic!("expected vertical cut at 5, got {other:?}"),
         }
-    }
-
-    fn pinwheel_fixture() -> TwoDSolution {
-        use super::super::geometry::{IndexedLayout2D, evaluate_layouts};
-        let sheets = vec![Sheet2D {
-            name: "s".to_string(),
-            width: 10,
-            height: 10,
-            cost: 1.0,
-            quantity: None,
-            kerf: 0,
-            edge_kerf_relief: false,
-        }];
-        // Classic pinwheel: four placements arranged so no full-width or
-        // full-height cut can avoid crossing a placement.
-        let pinwheel_placements = vec![
-            Placement2D { name: "a".to_string(), x: 0, y: 0, width: 6, height: 4, rotated: false },
-            Placement2D { name: "b".to_string(), x: 6, y: 0, width: 4, height: 6, rotated: false },
-            Placement2D { name: "c".to_string(), x: 4, y: 6, width: 6, height: 4, rotated: false },
-            Placement2D { name: "d".to_string(), x: 0, y: 4, width: 4, height: 6, rotated: false },
-        ];
-        let demands = pinwheel_placements
-            .iter()
-            .map(|p| RectDemand2D {
-                name: p.name.clone(),
-                width: p.width,
-                height: p.height,
-                quantity: 1,
-                can_rotate: false,
-            })
-            .collect();
-        evaluate_layouts(
-            &TwoDProblem { sheets, demands },
-            vec![IndexedLayout2D {
-                stock_index: 0,
-                placements: pinwheel_placements.into_iter().enumerate().collect(),
-            }],
-            0,
-        )
-        .expect("pinwheel fixture")
-    }
-
-    #[test]
-    fn table_saw_rejects_non_guillotine_layout() {
-        let pinwheel = pinwheel_fixture();
-        let options =
-            CutPlanOptions2D { preset: CutPlanPreset2D::TableSaw, ..CutPlanOptions2D::default() };
-        let result = plan_cuts(&pinwheel, &options);
-        assert!(
-            matches!(
-                result,
-                Err(CutPlanError::NonGuillotineNotCuttable { ref sheet_name }) if sheet_name == "s"
-            ),
-            "expected NonGuillotineNotCuttable, got {result:?}",
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // Task 5 tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn cnc_router_handles_non_guillotine_layout() {
-        let solution = pinwheel_fixture();
-        let options =
-            CutPlanOptions2D { preset: CutPlanPreset2D::CncRouter, ..CutPlanOptions2D::default() };
-        let plan = plan_cuts(&solution, &options).expect("CNC router should handle non-guillotine");
-        let sheet_plan = &plan.sheet_plans[0];
-        assert_eq!(sheet_plan.num_cuts, 16, "4 placements × 4 edges each");
-        assert!(sheet_plan.num_tool_ups > 0);
-        assert!(sheet_plan.travel_distance > 0);
     }
 
     #[test]

@@ -1425,11 +1425,27 @@ fn timed_saw_uses_full_pass_lengths_and_rejects_bad_calibration() {
         (180., 7., 30., 217.)
     );
     assert_eq!(plans[0].frontier[0].total_seconds, Some(217.));
+    let mut crosscuts = job.problem.clone();
+    for sheet in &mut crosscuts.sheets {
+        std::mem::swap(&mut sheet.width, &mut sheet.height);
+    }
+    for part in &mut crosscuts.demands {
+        std::mem::swap(&mut part.width, &mut part.height);
+    }
+    let across = solve_workshop_by_sheet_count(
+        &crosscuts,
+        Default::default(),
+        &Default::default(),
+        Some(profile),
+    )
+    .expect("crosscuts");
+    assert_eq!(across[0].time.expect("horizontal rate").feed_seconds, 120.);
     for bad in [
         SawTiming { vertical_per_minute: 0., ..profile },
         SawTiming { horizontal_per_minute: f64::NAN, ..profile },
         SawTiming { handling_seconds: -1., ..profile },
         SawTiming { load_seconds: f64::INFINITY, ..profile },
+        SawTiming { load_seconds: -1., ..profile },
         SawTiming { vertical_per_minute: f64::MIN_POSITIVE, ..profile },
     ] {
         assert!(timed(bad).is_err());
@@ -1506,6 +1522,12 @@ fn batched_grid_keeps_only_two_sheets_open() {
     o.max_staged_pieces = 2;
     let staged = solve_workshop(&p, Default::default(), &o).expect("small rack");
     assert!(staged.peak_staged_pieces <= 2 && staged.peak_open_sheets <= 2);
+    o.saw.machine = SawMachine2D::PanelSaw;
+    let panel = solve_workshop(&p, Default::default(), &o).expect("shared panel stop");
+    assert_eq!(panel.best.plan.counts.initial_setups, 1);
+    assert_eq!(panel.best.plan.counts.setup_changes, 0);
+    assert!(panel.best.plan.counts.rotations > 0);
+    assert_eq!(panel.steps.len(), panel.pass_lower_bound);
 }
 
 #[test]
@@ -1535,6 +1557,21 @@ fn inventory_groups_identical_remnants_and_honors_explicit_caps() {
     let single = solve_with_inventory(&p, &request, &o).expect("paid stock");
     assert!(single.consumed.is_empty());
     assert_eq!(single.workshop.best.solution.total_cost, 1.);
+
+    p.sheets.resize(32, p.sheets[0].clone());
+    let full = solve_with_inventory(&p, &request, &o).expect("all slots are fresh stock");
+    assert!(full.consumed.is_empty());
+    assert_eq!(full.workshop.best.solution.total_cost, 1.);
+
+    let mut narrow = strips(3, 1).problem;
+    narrow.sheets[0].width = 301;
+    narrow.demands[0].quantity = 1;
+    request.available.clear();
+    request.kerf = 3;
+    assert!(matches!(
+        solve_with_inventory(&narrow, &request, &o),
+        Err(ReuseError2D::Physical(SawPlanError2D::NonGuillotine { .. }))
+    ));
 }
 
 #[test]
@@ -1725,4 +1762,113 @@ fn inventory_ignores_untrimmable_near_matches_without_buying_a_sheet() {
             assert!(result.available.iter().any(|r| r.id == 41));
         }
     }
+}
+
+#[test]
+fn reject_impossible_workshop_and_search_budgets() {
+    let job = strips(3, 1);
+    for (max_layouts, max_open_sheets) in [(0, 1), (65, 1), (1, 0)] {
+        let options = WorkshopOptions { max_layouts, max_open_sheets, ..Default::default() };
+        assert!(matches!(
+            solve_workshop(&job.problem, Default::default(), &options),
+            Err(SawPlanError2D::InvalidOption { field: "workshop limits" })
+        ));
+    }
+    for (max_states, baseline_max_states) in [(100001, 1), (1, 0), (1, 100001)] {
+        let mut options = SawPlanOptions2D::default();
+        options.search.max_states = max_states;
+        options.search.baseline_max_states = baseline_max_states;
+        assert!(matches!(
+            plan_saw_cuts(&job, &options),
+            Err(SawPlanError2D::InvalidOption { field: "search" })
+        ));
+    }
+    let mut over = strips(3, 128);
+    over.layouts[0].placements.push(job.layouts[0].placements[0].clone());
+    for too_large in [over, strips(3, 129)] {
+        assert!(matches!(
+            plan_saw_cuts(&too_large, &Default::default()),
+            Err(SawPlanError2D::InvalidOption {
+                field: "job exceeds 128 sheets or 512 placements"
+            })
+        ));
+    }
+}
+
+#[test]
+fn reject_invalid_material_and_remnant_snapshots_before_selection() {
+    use cut_planning::two_d::reuse::*;
+    let material = Material { grade: "ply".into(), thickness: 18, grain: Grain::None };
+    let remnant = Remnant { id: 0, width: 300, height: 600, material: material.clone() };
+    let original = InventoryOrder {
+        material,
+        available: vec![remnant],
+        kerf: 3,
+        next_id: 1,
+        forecast: Default::default(),
+    };
+    let problem = strips(3, 1).problem;
+    for mutate in [
+        (|o: &mut InventoryOrder| o.material.thickness = 0) as fn(&mut InventoryOrder),
+        |o| o.material.grade = "  ".into(),
+        |o| o.kerf = 2,
+        |o| o.available[0].id = o.next_id,
+        |o| o.available[0].material.thickness = 0,
+        |o| o.available[0].width = 0,
+        |o| o.available[0].height = 0,
+    ] {
+        let mut data = original.clone();
+        mutate(&mut data);
+        assert!(matches!(
+            solve_with_inventory(&problem, &data, &Default::default()),
+            Err(ReuseError2D::InvalidOption { field: "inventory" })
+        ));
+    }
+    let mut narrow = original;
+    narrow.available[0].width = 6;
+    let plan = solve_with_inventory(&problem, &narrow, &Default::default()).expect("new stock");
+    assert!(plan.consumed.is_empty());
+    assert_eq!(plan.available[0].id, 0);
+}
+
+#[test]
+fn an_empty_workpiece_needs_no_pass_and_an_oversized_job_is_rejected() {
+    let mut solution =
+        evaluate_saw_layouts(&strips(1, 1), &Default::default()).expect("layout").solution;
+    solution.layouts[0].placements.clear();
+    assert_eq!(pass_lower_bound(&solution), 0);
+    let mut p = strips(1, 1).problem;
+    p.demands[0].quantity = 129;
+    p.demands[0].width = p.sheets[0].width;
+    assert!(matches!(
+        solve_workshop(&p, Default::default(), &Default::default()),
+        Err(SawPlanError2D::InvalidOption { field: "job exceeds 128 sheets or 512 placements" })
+    ));
+}
+
+#[test]
+fn free_stock_and_tiny_trim_do_not_create_phantom_remnants() {
+    use cut_planning::two_d::reuse::*;
+    let mut p = strips(3, 1).problem;
+    p.demands[0].quantity = 2;
+    let material = Material { grade: "ply".into(), thickness: 18, grain: Grain::None };
+    let request = InventoryOrder {
+        material: material.clone(),
+        kerf: 3,
+        next_id: 1,
+        available: vec![Remnant { id: 0, material, width: 304, height: 600 }],
+        forecast: Default::default(),
+    };
+    p.sheets[0].width = 300;
+    p.sheets.push(Sheet2D {
+        name: "gift".into(),
+        quantity: Some(1),
+        cost: 0.,
+        ..p.sheets[0].clone()
+    });
+    let plan = solve_with_inventory(&p, &request, &Default::default()).expect("gift and remnant");
+    assert_eq!(plan.consumed, [0]);
+    assert!(plan.available.is_empty());
+    assert_eq!(plan.workshop.best.solution.total_cost, 0.);
+    assert_eq!(plan.next_id, 1);
 }

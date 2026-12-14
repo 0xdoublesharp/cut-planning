@@ -219,3 +219,47 @@ fn solve_saw_preserves_indices_and_hard_material_limits() {
         Err(SawPlanError2D::NoLayout)
     );
 }
+
+#[test]
+fn saw_ranking_matches_individually_replayed_alternatives() {
+    let mut p = fixture().problem;
+    p.sheets[0].width = 23;
+    p.sheets[0].height = 17;
+    p.sheets[0].quantity = None;
+    let limits = CandidateOptions2D {
+        max_solves: 12,
+        max_sheet_count: Some(8),
+        max_waste_area: Some(5000),
+        max_material_cost: Some(20.),
+    };
+    let packing = TwoDOptions { guillotine_required: true, ..Default::default() };
+    let mut saw = SawPlanOptions2D { objective: SawObjective2D::FewestCuts, ..Default::default() };
+    saw.search.max_states = 0;
+    let rank = |plan: &SawPlan2D| {
+        let c = plan.counts;
+        (c.cuts, plan.effort_score, c.initial_setups + c.setup_changes, c.rotations, c.handling)
+    };
+    let mut alternatives = 0;
+    for offset in 0..8 {
+        p.demands = (0..6)
+            .map(|i| RectDemand2D {
+                name: i.to_string(),
+                width: 3 + (i * 7 + offset) % 13,
+                height: 2 + (i * 3 + offset * 5) % 12,
+                quantity: 1,
+                can_rotate: true,
+            })
+            .collect();
+        let selected = solve_saw(&p, packing.clone(), &limits, &saw).expect("physical winner");
+        for candidate in solve_2d_candidates(&p, packing.clone(), &limits).expect("layouts") {
+            let job = SawJob2D::from_indexed(&p, &candidate);
+            let plan = plan_saw_cuts(&job, &saw).expect("full blade width");
+            alternatives += 1;
+            assert!(rank(&selected.plan) <= rank(&plan));
+            if rank(&selected.plan) == rank(&plan) {
+                assert!(!candidate.solution.is_better_than(&selected.solution));
+            }
+        }
+    }
+    assert!(alternatives > 8);
+}

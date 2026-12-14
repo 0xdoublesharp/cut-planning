@@ -43,6 +43,17 @@ pub struct ContourPlan {
     pub saved_distance: f64,
 }
 
+pub(super) fn check_budget(
+    paths: usize,
+    vertices: impl FnOnce() -> usize,
+    reason: &'static str,
+) -> Result<(), CncError> {
+    if paths > 512 || vertices() > 65536 {
+        return Err(CncError::InvalidParameter(reason));
+    }
+    Ok(())
+}
+
 fn choices(c: &Contour) -> Vec<Operation> {
     let n = c.points.len();
     let mut length = c.points.windows(2).map(|p| distance(p[0], p[1])).sum::<f64>();
@@ -125,9 +136,11 @@ pub fn plan_contours(
     profile: MotionProfile,
 ) -> Result<ContourPlan, CncError> {
     let timing = Timing::new(machine, profile)?;
-    if contours.len() > 512 || contours.iter().map(|c| c.points.len()).sum::<usize>() > 65536 {
-        return Err(CncError::InvalidParameter("contour budget"));
-    }
+    check_budget(
+        contours.len(),
+        || contours.iter().map(|c| c.points.len()).sum(),
+        "contour budget",
+    )?;
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut index = Vec::new();
     let mut common = BTreeMap::new();
@@ -151,7 +164,7 @@ pub fn plan_contours(
             return Err(bad("contour prerequisite"));
         }
         if let Some(key) = &c.common_line {
-            if key.is_empty() || c.points.len() != 2 || !c.reversible || c.closed {
+            if key.is_empty() || c.points.len() != 2 || !c.reversible {
                 return Err(bad("shared line requires reversible segment"));
             }
             if let Some(&id) = common.get(key) {
