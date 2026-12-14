@@ -421,3 +421,91 @@ fn invalid_contours_stop_before_any_cut() {
     assert!(plan_contours(&m, &vec![c; 513], Default::default()).is_err());
     assert!(plan_contours(&m, &[], Default::default()).expect("empty").paths.is_empty());
 }
+
+#[test]
+fn sparse_route_is_exact_through_twenty_even_with_forward_references() {
+    // Two interleaved chains. The straight route attains both the travel
+    // lower bound and the minimum of one tool change.
+    for n in 15..=20 {
+        let mut ops: Vec<_> = (0..n).rev().map(|x| point(x as u32, usize::from(x >= 8))).collect();
+        for (i, op) in ops.iter_mut().enumerate().take(n - 2) {
+            op.after = vec![i + 2];
+        }
+        let best = plan_route(&machine(9.), &ops).expect("chains");
+        assert!(best.exact_order);
+        assert_eq!(best.order, (0..n).rev().collect::<Vec<_>>());
+        assert_eq!(best.total_seconds, (n * 3 + 8) as f64);
+        ops[n - 2].after = vec![0];
+        ops[n - 1].after = vec![1];
+        assert_eq!(plan_route(&machine(9.), &ops), Err(CncError::Cycle));
+    }
+    let mut wide = vec![point(0, 0); 18];
+    for op in &mut wide[1..] {
+        op.after = vec![0];
+    }
+    assert!(!plan_route(&machine(0.), &wide).expect("budget fallback").exact_order);
+}
+
+#[test]
+fn per_sheet_routes_account_for_loading_and_explicit_material_ceilings() {
+    use cut_planning::two_d::cnc::{MotionProfile, solve_cnc_by_sheet_count};
+    let mut p = job();
+    let s = &mut p.sheets[0];
+    s.width = 35;
+    s.height = 21;
+    s.kerf = 3;
+    s.quantity = None;
+    p.demands = [(15, 6), (14, 6), (10, 12), (12, 3), (6, 10), (4, 14)]
+        .into_iter()
+        .map(|(width, height)| RectDemand2D {
+            name: "same".into(),
+            width,
+            height,
+            quantity: 1,
+            can_rotate: true,
+        })
+        .collect();
+    let paths: Vec<_> = p
+        .demands
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            vec![Operation { end: [d.width, 0], distance: d.width as f64, ..point(0, i % 2) }]
+        })
+        .collect();
+    let m = Machine {
+        tools: vec![
+            Tool { feed_per_minute: 2000., clearance: 3 },
+            Tool { feed_per_minute: 1500., clearance: 3 },
+        ],
+        rapid_per_minute: 15000.,
+        change_seconds: 10.,
+        engage_seconds: 0.25,
+    };
+    let run = |load_seconds, limits| {
+        solve_cnc_by_sheet_count(
+            p.clone(),
+            Default::default(),
+            &limits,
+            &m,
+            &paths,
+            Some(MotionProfile { load_seconds, ..Default::default() }),
+        )
+    };
+    let fast = run(0., Default::default()).expect("two alternatives");
+    assert_eq!(fast.iter().map(|j| j.sheets.len()).collect::<Vec<_>>(), [1, 2]);
+    assert!(fast[1].total_seconds < fast[0].total_seconds);
+    let loaded = run(30., Default::default()).expect("with loading");
+    assert!(loaded[0].total_seconds < loaded[1].total_seconds);
+    for (i, job) in loaded.iter().enumerate() {
+        assert!(
+            (job.total_seconds - fast[i].total_seconds - 30. * job.sheets.len() as f64).abs()
+                < 1e-8
+        );
+    }
+    let limited =
+        run(0., CandidateOptions2D { max_material_cost: Some(10.), ..Default::default() })
+            .expect("price cap");
+    assert_eq!(limited.len(), 1);
+    assert_eq!(limited[0].sheets.len(), 1);
+}

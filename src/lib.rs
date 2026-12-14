@@ -25,6 +25,33 @@ pub mod two_d {
     pub mod cut_plan;
     pub mod reuse;
     pub mod saw_plan;
+
+    #[derive(Clone, Copy)]
+    enum Selection {
+        Overall,
+        BySheetCount,
+    }
+
+    impl Selection {
+        fn group(self, sheets: usize) -> usize {
+            match self {
+                Self::Overall => 0,
+                Self::BySheetCount => sheets,
+            }
+        }
+
+        fn limits(self, limits: &CandidateOptions2D) -> CandidateOptions2D {
+            let mut allowed = limits.clone();
+            // The ordinary shortlist inherits the baseline's material use.
+            // Comparisons must also be able to show the cost of an extra sheet.
+            if matches!(self, Self::BySheetCount) {
+                allowed.max_sheet_count.get_or_insert(usize::MAX);
+                allowed.max_material_cost.get_or_insert(f64::MAX);
+                allowed.max_waste_area.get_or_insert(u64::MAX);
+            }
+            allowed
+        }
+    }
 }
 
 #[cfg(feature = "irregular")]

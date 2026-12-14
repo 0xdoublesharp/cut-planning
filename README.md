@@ -118,7 +118,8 @@ Use a motion profile for measured travel acceleration, sheet loading and the
 initial tool. Travel starts at the sheet origin and ends at the last exit.
 An explicit profile carries the loaded tool across sheets. Rates use stock
 units per minute and acceleration uses units per second squared.
-Only fixed paths with up to 14 operations receive an exact order certificate.
+Fixed routes are exact through 14 operations and can be exact through 20
+when dependencies limit the search. Check `exact_order` on each route.
 These are schedules. Verify workholding and machine limits before generating
 controller instructions.
 

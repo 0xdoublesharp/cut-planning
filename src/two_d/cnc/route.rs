@@ -7,39 +7,80 @@ pub(super) fn transition(machine: &Timing, prev: Option<&Operation>, next: &Oper
         + if change { machine.machine.change_seconds } else { 0. }
 }
 
-// Held-Karp on the open route. Cutting and engagement are constant over all
-// permutations. O(n² 2^n) time, O(n 2^n) memory, n <= 14. The state records the
-// last operation, so both the exit coordinate and loaded tool are known.
-fn exact(machine: &Timing, ops: &[Operation]) -> Result<Vec<usize>, CncError> {
-    let n = ops.len();
-    if n == 0 {
-        return Ok(Vec::new());
+// Generate only prerequisite-closed subsets. Extending in topological order
+// emits every feasible set once, always after all of its proper subsets.
+// Keep the cost table within the old 14-operation Held-Karp budget.
+fn subsets(required: &[usize]) -> Result<Option<Vec<usize>>, CncError> {
+    const MAX_CELLS: usize = 14 * (1 << 14);
+    let n = required.len();
+    let limit = MAX_CELLS / n;
+    if (1usize << required.iter().filter(|&&bits| bits == 0).count()) > limit {
+        return Ok(None);
     }
-    let size = 1usize << n;
-    let mut costs = vec![f64::INFINITY; size * n];
-    let mut parents = vec![u8::MAX; size * n];
-    let required: Vec<usize> =
-        ops.iter().map(|op| op.after.iter().fold(0, |bits, i| bits | (1 << i))).collect();
-    for (i, op) in ops.iter().enumerate() {
-        if required[i] == 0 {
-            costs[(1 << i) * n + i] = transition(machine, None, op);
+    let mut masks = vec![0_usize];
+    let mut done = 0;
+    for _ in 0..n {
+        let Some((i, &parents)) = required
+            .iter()
+            .enumerate()
+            .find(|&(i, &parents)| done & (1 << i) == 0 && parents & !done == 0)
+        else {
+            return Err(CncError::Cycle);
+        };
+        done |= 1 << i;
+        for j in 0..masks.len() {
+            let mask = masks[j];
+            if parents & !mask == 0 {
+                if masks.len() >= limit {
+                    return Ok(None);
+                }
+                masks.push(mask | (1 << i));
+            }
         }
     }
-    // An edge recurs in many subsets. Evaluate its travel profile only once.
+    Ok(Some(masks))
+}
+
+// The last operation determines both the tool and the exit coordinate.
+// Engagement, cutting and sheet loading are constant for these paths.
+fn exact(machine: &Timing, ops: &[Operation]) -> Result<Option<Vec<usize>>, CncError> {
+    let n = ops.len();
+    if n == 0 {
+        return Ok(Some(Vec::new()));
+    }
+    let required: Vec<usize> =
+        ops.iter().map(|op| op.after.iter().fold(0, |bits, i| bits | (1 << i))).collect();
+    let Some(masks) = subsets(&required)? else { return Ok(None) };
+    // At most 2^14 reachable masks, even for strongly constrained larger jobs.
+    let mut rows = vec![0u16; 1 << n];
+    for (i, &mask) in masks.iter().enumerate() {
+        rows[mask] = i as u16;
+    }
+    let base = |mask: usize| usize::from(rows[mask]) * n;
+    let mut costs = vec![f64::INFINITY; masks.len() * n];
+    let mut parents = vec![u8::MAX; masks.len() * n];
+    for (i, op) in ops.iter().enumerate() {
+        if required[i] == 0 {
+            costs[base(1 << i) + i] = transition(machine, None, op);
+        }
+    }
     let links: Vec<Vec<f64>> =
         ops.iter().map(|p| ops.iter().map(|q| transition(machine, Some(p), q)).collect()).collect();
-    for mask in 1..size {
-        for (i, row) in links.iter().enumerate() {
-            let cost = costs[mask * n + i];
-            if !cost.is_finite() {
+    let all = (1usize << n) - 1;
+    for (idx, &mask) in masks.iter().enumerate().skip(1) {
+        let mut pending = all ^ mask;
+        while pending != 0 {
+            let j = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
+            if required[j] & !mask != 0 {
                 continue;
             }
-            for (j, &leg) in row.iter().enumerate() {
-                if mask & (1 << j) != 0 || required[j] & mask != required[j] {
-                    continue;
-                }
-                let slot = (mask | (1 << j)) * n + j;
-                let candidate = cost + leg;
+            let slot = base(mask | (1 << j)) + j;
+            let mut previous = mask;
+            while previous != 0 {
+                let i = previous.trailing_zeros() as usize;
+                previous &= previous - 1;
+                let candidate = costs[idx * n + i] + links[i][j];
                 if candidate < costs[slot] {
                     costs[slot] = candidate;
                     parents[slot] = i as u8;
@@ -47,25 +88,22 @@ fn exact(machine: &Timing, ops: &[Operation]) -> Result<Vec<usize>, CncError> {
             }
         }
     }
-    let mut mask = size - 1;
+    let mut mask = all;
     let mut last = (0..n)
-        .filter(|i| costs[mask * n + i].is_finite())
-        .min_by(|a, b| costs[mask * n + a].total_cmp(&costs[mask * n + b]));
+        .filter(|i| costs[base(mask) + i].is_finite())
+        .min_by(|a, b| costs[base(mask) + a].total_cmp(&costs[base(mask) + b]));
     let mut order = Vec::with_capacity(n);
     while let Some(i) = last {
         order.push(i);
-        let parent = parents[mask * n + i];
+        let parent = parents[base(mask) + i];
         last = (parent != u8::MAX).then_some(usize::from(parent));
         mask ^= 1 << i;
     }
     if mask != 0 {
-        // Distinguish blocked prerequisites from a representable topology
-        // whose transition costs overflowed.
-        greedy(machine, ops, false)?;
         return Err(CncError::InvalidParameter("total time overflow"));
     }
     order.reverse();
-    Ok(order)
+    Ok(Some(order))
 }
 
 // O(n² + dependencies) time and O(n + dependencies) memory. Try both
@@ -220,8 +258,10 @@ fn improve(machine: &Timing, ops: &[Operation], mut best: Route) -> Result<Route
 }
 
 pub(super) fn schedule(machine: &Timing, ops: &[Operation]) -> Result<Route, CncError> {
-    if ops.len() <= 14 {
-        return score(machine, ops, exact(machine, ops)?, true);
+    if ops.len() <= 20
+        && let Some(order) = exact(machine, ops)?
+    {
+        return score(machine, ops, order, true);
     }
     let fast = score(machine, ops, greedy(machine, ops, false)?, false)?;
     let grouped = score(machine, ops, greedy(machine, ops, true)?, false)?;

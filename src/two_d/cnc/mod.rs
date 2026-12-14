@@ -9,7 +9,7 @@ mod route;
 pub use contours::*;
 mod timing;
 use super::{
-    CandidateOptions2D, IndexedSolution2D, Placement2D, TwoDOptions, TwoDProblem,
+    CandidateOptions2D, IndexedSolution2D, Placement2D, Selection, TwoDOptions, TwoDProblem,
     solve_2d_clearance_candidates, spacing::Clearance2D,
 };
 use serde::{Deserialize, Serialize};
@@ -171,7 +171,8 @@ fn validate_operations(machine: &Machine, ops: &[Operation]) -> Result<(), CncEr
 
 /// Minimize travel and tool-change time for paths on one sheet.
 /// Through 14 operations the search is exact under this timing model.
-/// Larger jobs improve two greedy routes by relocating dependency-safe blocks.
+/// Up to 20 operations can also be exact when prerequisites reduce the
+/// state count. Otherwise improve two greedy routes with legal block moves.
 ///
 /// # Errors
 /// Rejects invalid timing, geometry, tool references, dependency cycles
@@ -258,6 +259,37 @@ pub fn solve_cnc_profiled(
     templates: &[Vec<Operation>],
     profile: Option<MotionProfile>,
 ) -> Result<JobPlan, CncError> {
+    rank_layouts(problem, options, limits, machine, templates, profile, Selection::Overall)?
+        .pop()
+        .ok_or(CncError::NoLayout)
+}
+
+/// Return the fastest scheduled candidate at each sheet count, fewest first.
+/// Only explicit material ceilings apply. The solve budget still bounds the
+/// shortlist and each route uses the same timing model as [solve_cnc_profiled].
+///
+/// # Errors
+/// As for [solve_cnc_profiled].
+pub fn solve_cnc_by_sheet_count(
+    problem: TwoDProblem,
+    options: TwoDOptions,
+    limits: &CandidateOptions2D,
+    machine: &Machine,
+    templates: &[Vec<Operation>],
+    profile: Option<MotionProfile>,
+) -> Result<Vec<JobPlan>, CncError> {
+    rank_layouts(problem, options, limits, machine, templates, profile, Selection::BySheetCount)
+}
+
+fn rank_layouts(
+    problem: TwoDProblem,
+    options: TwoDOptions,
+    limits: &CandidateOptions2D,
+    machine: &Machine,
+    templates: &[Vec<Operation>],
+    profile: Option<MotionProfile>,
+    selection: Selection,
+) -> Result<Vec<JobPlan>, CncError> {
     Timing::new(machine, profile.unwrap_or_default())?;
     if templates.len() != problem.demands.len() {
         return Err(CncError::InvalidParameter("one template per demand"));
@@ -287,21 +319,26 @@ pub fn solve_cnc_profiled(
     if problem.sheets.iter().any(|s| s.edge_kerf_relief) {
         return Err(CncError::InvalidParameter("CNC requires physical stock bounds"));
     }
-    let candidates = solve_2d_clearance_candidates(&problem, options, limits, &gaps)?;
+    let candidates =
+        solve_2d_clearance_candidates(&problem, options, &selection.limits(limits), &gaps)?;
     let scored = candidates.len();
-    let mut best: Option<JobPlan> = None;
+    if scored == 0 {
+        return Err(CncError::NoLayout);
+    }
+    let mut best = std::collections::BTreeMap::<usize, JobPlan>::new();
     for candidate in candidates {
         let mut plan = schedule_layout(machine, templates, candidate, profile)?;
         plan.candidates_scored = scored;
-        if best.as_ref().is_none_or(|b| {
+        let key = selection.group(plan.packing.solution.sheet_count);
+        if best.get(&key).is_none_or(|b| {
             plan.total_seconds < b.total_seconds
                 || (plan.total_seconds == b.total_seconds
                     && plan.packing.solution.is_better_than(&b.packing.solution))
         }) {
-            best = Some(plan);
+            best.insert(key, plan);
         }
     }
-    best.ok_or(CncError::NoLayout)
+    Ok(best.into_values().collect())
 }
 
 #[cfg(feature = "irregular")]
