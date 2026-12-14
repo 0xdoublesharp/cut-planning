@@ -45,6 +45,9 @@ try {
   run([...npm, 'install', '--ignore-scripts', '--offline', '--no-audit', '--no-fund', ...packages]);
   copyFileSync(join(here,'packed.mjs'), join(consumer,'packed.mjs'));
   if (mode === 'all') {
+    if (process.env.WEBPACK_PATH) {
+      copyFileSync(resolve(here, '../../../bin-packing/bindings/test/bundle.mjs'), join(consumer, 'bundle.mjs'));
+    }
     copyFileSync(join(here,'consumer.mts'), join(consumer,'consumer.mts'));
     const tsc = process.env.TSC_PATH ? [process.execPath,process.env.TSC_PATH] : ['tsc'];
     execFileSync(tsc[0], [...tsc.slice(1),'--strict','--lib','es2022,dom','--target','es2022','--module','nodenext','consumer.mts'],

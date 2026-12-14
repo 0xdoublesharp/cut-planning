@@ -80,7 +80,8 @@
     "./package.json": "./package.json"
   },
   "sideEffects": [
-    "**/*.wasm"
+    "**/*.wasm",
+    "**/bundler/planner.js"
   ],
   "files": [
     "*.mjs",

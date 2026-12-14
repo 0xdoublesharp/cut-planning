@@ -35,6 +35,21 @@ const straight = {points:[[0,0],[1,1],[4,4]],tools:[0]};
 const diagonal = native.planContours(machine,[straight]);
 assert(Math.abs(diagonal.paths[0].operation.distance - Math.hypot(4,4)) < 1e-12);
 const names = Object.keys(native).sort();
+if (process.env.WEBPACK_PATH) {
+  const {bundle} = await import('./bundle.mjs');
+  await bundle(process.cwd(), `
+    import assert from 'node:assert/strict';
+    import {plan1dCuts} from '${name}/one-d';
+    import {planContours} from '${name}';
+    import {planContours as planning} from '${name}/planning';
+    import {planContours as sheets} from '${name}/two-d';
+    assert.deepEqual(plan1dCuts(${JSON.stringify(bars)}, ${JSON.stringify(packed)}),
+      ${JSON.stringify(native.plan1dCuts(bars,packed))});
+    for (const plan of [planContours, planning, sheets]) {
+      assert.deepEqual(plan(${JSON.stringify(machine)}, [${JSON.stringify(straight)}]), ${JSON.stringify(diagonal)});
+    }
+  `);
+}
 const sizes = {};
 for (const variant of ['', '/one-d', '/two-d', '/planning']) {
   const bytes = root + variant + '/web/planner_bg.wasm';
