@@ -45,8 +45,13 @@ pub struct ContourPlan {
 
 fn choices(c: &Contour) -> Vec<Operation> {
     let n = c.points.len();
-    let length = c.points.windows(2).map(|p| distance(p[0], p[1])).sum::<f64>()
-        + if c.closed { distance(c.points[0], c.points[n - 1]) } else { 0. };
+    let mut length = c.points.windows(2).map(|p| distance(p[0], p[1])).sum::<f64>();
+    if c.closed {
+        length += distance(c.points[0], c.points[n - 1]);
+    } else if n > 2 {
+        // Rounding can put a sum of collinear segments just below the chord.
+        length = length.max(distance(c.points[0], c.points[n - 1]));
+    }
     let entries = if c.closed {
         n.min(8)
     } else if c.reversible {

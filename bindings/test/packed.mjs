@@ -30,6 +30,10 @@ const packed = {
 };
 const best = expected.best;
 const job = {problem, layouts:best.solution.layouts, stock_indices:best.stock_indices, demand_indices:best.demand_indices};
+const machine = {tools:[{feed_per_minute:60,clearance:0}],rapid_per_minute:60,change_seconds:0,engage_seconds:0};
+const straight = {points:[[0,0],[1,1],[4,4]],tools:[0]};
+const diagonal = native.planContours(machine,[straight]);
+assert(Math.abs(diagonal.paths[0].operation.distance - Math.hypot(4,4)) < 1e-12);
 const names = Object.keys(native).sort();
 const sizes = {};
 for (const variant of ['', '/one-d', '/two-d', '/planning']) {
@@ -49,6 +53,7 @@ for (const variant of ['', '/one-d', '/two-d', '/planning']) {
     assert.deepEqual(Object.keys(api).filter(key=>key!=='default').sort(),exposed);
     if (variant !== '/two-d') assert.deepEqual(api.plan1dCuts(bars,packed),native.plan1dCuts(bars,packed));
     if (variant !== '/one-d') {
+      assert.deepEqual(api.planContours(machine,[straight]), diagonal);
       assert.deepEqual(api.plan2dSawCuts(job),native.plan2dSawCuts(job));
       assert.deepEqual(api.plan2dCuts(best.solution),native.plan2dCuts(best.solution));
       assert.throws(() => api.plan2dSawCuts({...job,stock_indices:[]}));

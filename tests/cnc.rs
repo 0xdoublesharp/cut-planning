@@ -405,6 +405,28 @@ fn profiled_job_pays_for_each_load_and_keeps_the_tool_between_sheets() {
 }
 
 #[test]
+fn a_collinear_waypoint_preserves_the_endpoint_distance_bound() {
+    use cut_planning::two_d::cnc::{Contour, plan_contours};
+
+    let m = machine(0.);
+    for end in 2..=60 {
+        let chord = f64::from(end).hypot(f64::from(end));
+        for split in 1..end {
+            let contour = Contour {
+                points: vec![[0, 0], [split, split], [end, end]],
+                tools: vec![0],
+                ..Default::default()
+            };
+            let plan = plan_contours(&m, &[contour], Default::default()).expect("straight cut");
+            let length = plan.paths[0].operation.distance;
+            assert!(length >= chord && length <= chord * (1. + 2. * f64::EPSILON));
+        }
+    }
+    let short = Operation { end: [4, 4], distance: 5., ..point(0, 0) };
+    assert!(matches!(plan_route(&m, &[short]), Err(CncError::InvalidOperation { .. })));
+}
+
+#[test]
 fn invalid_contours_stop_before_any_cut() {
     use cut_planning::two_d::cnc::{Contour, plan_contours};
     let m = machine(1.);
