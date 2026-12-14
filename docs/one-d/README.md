@@ -1,65 +1,40 @@
-## Cut plans
+# Chop saw cut plans
 
-After solving, call `cut_planning::one_d::cut_plan::plan_cuts(&problem, &solution, &options)`
-to generate an ordered cut sequence for every bar in the solution. The planner is a
-pure post-processor — it reads the original stock kerf and finished layout and emits steps without
-re-running the solver. It checks cut quantities, lengths, stock availability,
-and each layout's used and remaining lengths against the supplied problem.
-After changing a stock dimension, trim, or kerf, solve the job again before
-planning cuts.
+Start with a packed bar order from [Bin Packing](https://github.com/0xdoublesharp/bin-packing).
+Pass the original problem and its solution to `plan1dCuts(problem, solution)`
+in JavaScript or `cut_planning::one_d::cut_plan::plan_cuts(&problem, &solution, &options)`
+in Rust. The planner reads the kerf from the original stock. Solve the order
+again if the stock dimensions, trim, or kerf change.
 
-### 1D cut sequencing
+## Reading a bar plan
 
-For each `BarCutPlan1D` the planner emits:
+Four 300 mm rails fit a 1,209 mm bar with a 3 mm kerf. The stop stays
+at 300 mm throughout. The blade positions are measured from the prepared
+end of the original bar, so they advance by 303 mm.
 
-1. **`CutStep1D::FenceReset { new_position }`** — emitted before the first cut
-   on a bar, and again whenever the cut length changes from the previous cut
-   (i.e., the fence stop must move to a new position).
-2. **`CutStep1D::Cut { position, piece_name }`** — one entry per required separation,
-   ordered left-to-right along the bar (consuming the bar from one end).
+| Pass | Stop setting | Blade position | Stock remaining |
+| --- | ---: | ---: | ---: |
+| 1 | 300 mm | 300 mm | 906 mm |
+| 2 | 300 mm | 603 mm | 603 mm |
+| 3 | 300 mm | 906 mm | 300 mm |
 
-Cut positions accumulate each cut length and the original stock kerf. The
-problem is required because `StockLayout1D` does not carry the stock kerf.
-Remove `trim` before starting the plan. Positions start at the prepared end
-of the bar. A 100-unit bar with 10 units of trim already yields one 90-unit
-piece after preparation. The plan charges no further cuts or fence resets
-in this case. It excludes the time and cost of preparation.
+The last rail already has the right length. On a longer bar with enough
+surplus for another cut, a fourth pass separates it at 1,209 mm.
 
-Fence resets are only emitted when the cut length *changes*. A run of identical
-cuts (e.g., four rails of the same length from one bar) produces a single fence
-reset followed by four cut steps — not four resets.
+Remove `trim` before starting the plan. A 100-unit bar with 10 units of
+trim already yields a 90-unit piece after preparation. The planner charges
+no additional cut or fence reset for that piece. Preparation time and cost
+are outside the model.
 
-**Cost formula per bar:**
-`total_cost = num_cuts * cut_cost + num_fence_resets * fence_reset_cost`
+## Steps and costs
 
-### `ChopSaw` preset
+Read `bar_plans` in layout order. Each plan's `steps` contains a `FenceReset`
+before the first cut and whenever the stop setting changes. Each `Cut`
+identifies the piece and its blade position.
 
-The only 1D preset. See [generated preset costs](../reference.md#cutplanpresetcosts).
-Override either cost field by setting it explicitly in `CutPlanOptions1D`.
-
-### Output shape
-
-```rust
-pub struct BarCutPlan1D {
-    pub stock_name: String,
-    pub bar_index_in_solution: usize,
-    pub total_cost: f64,
-    pub num_cuts: usize,
-    pub num_fence_resets: usize,
-    pub steps: Vec<CutStep1D>,
-}
-
-pub struct CutPlanSolution1D {
-    pub preset: CutPlanPreset1D,
-    pub effective_costs: EffectiveCosts1D,  // resolved cost values after overrides
-    pub bar_plans: Vec<BarCutPlan1D>,
-    pub total_cost: f64,
-}
-```
-
-### Errors
-
-`CutPlanError::InvalidOptions(String)` is returned when any cost field is
-negative, `NaN`, or infinite. There is no `NonGuillotineNotCuttable` variant for
-1D — all 1D layouts are inherently sequential and the `ChopSaw` preset imposes
-no layout-shape constraint.
+The `ChopSaw` preset scores a bar as
+`num_cuts * cut_cost + num_fence_resets * fence_reset_cost`.
+Override the [default costs](../reference.md#cutplanpresetcosts) in
+`CutPlanOptions1D`. The [planner](../../src/one_d/cut_plan.rs) rejects
+nonfinite or negative costs, overflow, and layouts that disagree with
+the original stock, trim, inventory, or demand.

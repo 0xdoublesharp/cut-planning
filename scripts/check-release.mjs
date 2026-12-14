@@ -22,12 +22,25 @@ assert.match(version, /^\d+\.\d+\.\d+$/);
 assert.equal(dependency.req, '^' + read('../bin-packing/Cargo.toml').match(/^version = "([^"]+)"/m)[1]);
 assert.equal(dependency.req, '^' + solver.version);
 assert(workflow.includes("inputs.packing_ref || 'v" + solver.version + "'"));
+assert.equal(read('.github/workflows/coverage.yml').match(/^\s*ref: (\S+)/m)?.[1], 'v' + solver.version);
 for (const pkg of metadata.packages) assert.equal(pkg.version, version);
+function checkListing(pkg) {
+  assert(pkg.description?.trim(), pkg.name + ' is missing a description');
+  assert.equal(pkg.homepage, crate.repository + '#readme');
+  for (const term of ['cutting-stock','cnc']) assert(pkg.keywords.includes(term), pkg.name + ' missing ' + term);
+  if (pkg.name !== crate.name) {
+    assert.equal(pkg.license, crate.license);
+    assert.equal(pkg.bugs.url, crate.repository + '/issues');
+    assert.equal(pkg.repository.url, 'git+' + crate.repository + '.git');
+  }
+}
+checkListing(crate);
+assert(read(crate.readme).includes('```rust'), 'The crate README needs a Rust example');
 for (const pkg of [node,wasm]) {
+  checkListing(pkg);
   assert.equal(pkg.version, version);
   assert.equal(pkg.private, undefined);
   assert.equal(pkg.publishConfig.access, 'public');
-  assert.equal(pkg.repository.url, 'git+' + crate.repository + '.git');
 }
 assert.equal(node.name, '@0xdoublesharp/cut-planning');
 assert.equal(wasm.name, node.name + '-wasm');
@@ -53,6 +66,7 @@ if (dir) {
       {encoding:'utf8'});
     const pkg = JSON.parse(tar('-xOzf'));
     assert(missing.delete(pkg.name), 'Unexpected or duplicate package ' + pkg.name);
+    checkListing(pkg);
     assert.equal(file, pkg.name.slice(1).replace('/','-') + '-' + version + '.tgz');
     assert.equal(pkg.version, version);
     assert.equal(pkg.private, undefined);

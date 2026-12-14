@@ -1,7 +1,8 @@
-//! Turn packed stock into ordered cutting operations.
-//!
-//! The packing types here are re-exports of the solver's own types, so
-//! layouts can cross the crate boundary without serialization or conversion.
+#![cfg_attr(feature = "two-d", doc = include_str!("../docs/rust.md"))]
+#![cfg_attr(
+    not(feature = "two-d"),
+    doc = "Turn packed stock into ordered cutting operations using Bin Packing's layout types."
+)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![deny(rustdoc::broken_intra_doc_links)]

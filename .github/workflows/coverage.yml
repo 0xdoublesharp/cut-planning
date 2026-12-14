@@ -1,0 +1,34 @@
+name: Rust coverage ≥99%
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: cut-planning
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: 0xdoublesharp/bin-packing
+          ref: v0.8.0
+          path: bin-packing
+          persist-credentials: false
+      - name: Install the coverage toolchain pinned by Bin Packing
+        run: |
+          toolchain=$(python3 -c 'import runpy; print(runpy.run_path("bin-packing/scripts/check-coverage.py")["DEFAULT_TOOLCHAIN"])')
+          rustup toolchain install "$toolchain" --profile minimal --component llvm-tools-preview --no-self-update
+      - name: Check production lines and branches
+        working-directory: cut-planning
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo
+          TMPDIR: ${{ runner.temp }}
+        run: ./scripts/check-coverage.sh

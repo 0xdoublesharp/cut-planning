@@ -71,10 +71,12 @@ function native() {
   assert(key, 'Unsupported native target ' + host);
   const [os, cpu] = key.split('-');
   const {out, manifest} = stage('node');
-  const {name, repository, engines, license, publishConfig} = manifest;
+  const {name, repository, homepage, bugs, keywords, engines, license, publishConfig} = manifest;
   assert.deepEqual(manifest.optionalDependencies,
     Object.fromEntries(Object.keys(targets).map(k => [name + '-' + k, version])));
   const platform = name + '-' + key;
+  const system = {darwin:'macOS', linux:'Linux (glibc)', win32:'Windows'}[os];
+  const targetName = system + ' ' + cpu;
   const dir = join(dist, 'node_modules', platform);
   const library = {darwin:'libcut_planning_js.dylib',linux:'libcut_planning_js.so',win32:'cut_planning_js.dll'}[os];
   const binary = join(build(host), library);
@@ -82,12 +84,27 @@ function native() {
   copyFileSync(binary, join(dir, 'cut-planning.node'));
   copyFileSync(join(out, 'LICENSE'), join(dir, 'LICENSE'));
   writeJSON(join(dir, 'package.json'), {
-    name:platform, version, repository, license, engines, publishConfig,
-    description:'Native cut-planning addon for ' + key,
+    name:platform, version, repository, homepage, bugs, license, engines, publishConfig,
+    description:`Native Node.js binary for Cut Planning on ${targetName}. Plan saw cuts and CNC routes.`,
+    keywords:[...keywords, os, cpu],
     main:'cut-planning.node', files:['cut-planning.node', 'LICENSE', 'README.md'],
     os:[os], cpu:[cpu], ...(os === 'linux' ? {libc:['glibc']} : {}),
   });
-  writeFileSync(join(dir, 'README.md'), `# ${platform}\n\nInstall [${name}](https://www.npmjs.com/package/${name}) to select the correct binary automatically.\n`);
+  writeFileSync(join(dir, 'README.md'), `# Cut Planning for ${targetName}
+
+This package contains the native Node.js binary for saw scheduling, offcut
+reuse, and CNC routing on ${targetName}.
+
+Install [${name}](https://www.npmjs.com/package/${name}) with optional
+dependencies enabled. npm selects this binary automatically on matching systems.
+
+\`\`\`sh
+npm install ${name}
+\`\`\`
+
+The main package includes the JavaScript API and TypeScript declarations.
+See the [examples](${homepage}) or [report an issue](${bugs.url}).
+`);
   for (const file of ['load.cjs', 'targets.json']) copyFileSync(join(source,'node',file), join(out,file));
   writeFileSync(join(out, 'index.cjs'), wrapper('./load.cjs', all));
 }

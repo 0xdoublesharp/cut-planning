@@ -1,6 +1,6 @@
 # Saw planner verification and measurements
 
-This is the initial implementation snapshot. The subsequent [test audit](saw-planner-test-audit.md) documents stronger validation, corrected test assumptions, lazy baseline construction and updated measurements. Raw files on Scratch preserve the original run.
+This is the initial implementation snapshot. The subsequent [test audit](saw-planner-test-audit.md) documents stronger validation, corrected test assumptions, lazy baseline construction and updated measurements.
 
 Measured September 9, 2026 on Apple M2 Max, macOS arm64, Node v24.16.0, Chromium 151.0.7922.34. Rust and bindings use release builds for measurements. Each workload has one warmup followed by seven measured calls; the table reports median and observed maximum, not a statistical tail estimate. Timings include object serialization, planner validation/search and returned-object decoding. Module initialization and packing are excluded. The browser measurements run the actual web WASM modules in headless Chromium over a loopback HTTP server.
 
@@ -42,7 +42,7 @@ The batched passes reuse panel-stop settings in this actual sheet order:
 | 9 | 0, 0, 1, 1 |
 | 7 | 0, 1 |
 
-The full operation lists, including loads, rotations and setup instructions, are in `schedules.json` on Scratch. Each pass has its current bounds, diagram segment and reference edge. This is sequential batching, not stacked material. Do not execute a per-sheet filtered view independently.
+Each pass has its current bounds, diagram segment and reference edge. This is sequential batching, not stacked material. Do not execute a per-sheet filtered view independently.
 
 ## Bounded performance and larger-job quality
 
@@ -58,8 +58,6 @@ The grid workload uses 145×97 panels with kerf 3. The 32-part case is 8×4; 64 
 The 32- and 64-part schedules reduce baseline setup changes from 12 to 2. The 128-part job reduces changes from 26 to 2. Effort decreases from 154 to 104, 218 to 168, and 436 to 316 respectively. Physical passes remain 31, 63 and 126. These larger searches consume the entire optimization budget and report heuristic results. The completed baseline-tree scheduling pass obtains these improvements before broader beam search runs out of effort.
 
 These results measure bounded responsiveness on regular grids, not worst-case construction or arbitrary production workloads. Highly fragmented layouts can exhaust the separate baseline budget and fail explicitly. Limits cap inputs, geometry cache and state evaluations; they do not impose a wall-clock deadline. The API does not model carrying distance, machine capacity, blade changes or arbitrary auxiliary waste cuts.
-
-Raw measurements include effective limits, explored states, baseline counts and returned counts: `node-performance.json` on Scratch, `browser-performance.json` on Scratch.
 
 ## Reproduction and coverage
 

@@ -1,3 +1,17 @@
+# Reuse offcuts across jobs
+
+Use `solveWithInventory(problem, inventory, workshop)` in JavaScript or
+[`solve_with_inventory`](../../src/two_d/reuse/inventory.rs) in Rust.
+Pass the material grade, thickness, grain, blade kerf, and the available
+rectangles. Each remnant needs a unique `id` below `next_id`.
+
+The planner tries matching remnants before purchasing new stock. It
+considers up to 32 stock types, including fresh sheets. Equal sizes
+share a row and keep their input order. The resulting `workshop` contains
+the saw guide. `consumed` identifies retired remnants. Save `available`
+and `next_id` together after accepting the plan. Forecasting leaves that
+inventory unchanged.
+
 ## Forecast-aware recoverable offcuts
 
 `cut_planning::two_d::reuse::evaluate_reuse(job, forecast, options)` values terminal offcuts

@@ -1,87 +1,49 @@
-## Cut plans
+# Sheet cut sequences
 
-After solving, call `cut_planning::two_d::cut_plan::plan_cuts(&solution, &options)`
-to generate an ordered cut sequence for every sheet in the solution. The planner
-is a pure post-processor — it reads the finished layout and emits steps without
-re-running the solver.
+Choose the planner based on what you need to do with the layout.
 
-### Guillotine mode (TableSaw / PanelSaw)
+| Starting point | JavaScript | Result |
+| --- | --- | --- |
+| Cut list and stock | `solveWorkshop` | A layout, ordered passes, and a printable guide via `renderSawGuide` |
+| Existing layout with source indices | `plan2dSawCuts` | Workpieces, blade bands, and machine settings |
+| Placement geometry alone | `plan2dCuts` | A geometric sequence and cost score |
+| Prepared CNC paths | `planContours` | An ordered route with tool changes and estimated time |
 
-For `TableSaw` and `PanelSaw` presets, the planner reconstructs a **cut tree**
-from the placement coordinates. A guillotine-compatible layout can be expressed
-as a recursive series of full-width or full-height cuts, each partitioning the
-remaining region into two sub-rectangles. The planner:
+## Why six lines can mean three cuts
 
-1. Finds an unobstructed vertical split, trying horizontal splits next.
-2. Visits the two resulting regions depth first with an explicit stack.
+In the [four-panel example](../../README.md#four-panels-from-one-sheet),
+the first two panels end and begin at 300 mm and 303 mm. A 3 mm blade
+removes that gap in a single pass. The same thing happens twice more.
 
-The emitted steps are a depth-first traversal of this tree:
+| Pass | Piece to load | Sheet coordinates of the blade band | Fence setting |
+| --- | --- | ---: | ---: |
+| 1 | `S1` | 300–303 mm | 300 mm |
+| 2 | `1B` | 603–606 mm | 300 mm |
+| 3 | `2B` | 906–909 mm | 300 mm |
 
-- `CutStep2D::Cut { axis, position }` at each internal node.
-- `CutStep2D::FenceReset { new_position }` when the fence must move between
-  cuts on the same axis.
-- `CutStep2D::Rotate` before any cut whose axis differs from the previous cut.
+`plan2dCuts` receives the placements without the source kerf. It counts
+six boundaries here, one at each edge of each gap. Use the
+[physical saw planner](saw-planner.md) to obtain the three passes and
+their reference edges. For repeated labels, keep the stock and demand
+indices from `solve2dIndexed`.
 
-**Important:** the planner reconstructs the cut tree directly from the
-placement coordinates — it does not rely on `TwoDSolution.guillotine`. A layout
-produced by a non-guillotine algorithm (e.g., MaxRects on a trivial input) may
-still be guillotine-cuttable; reconstruction is the authoritative test.
+## Scoring geometry
 
-### CNC router mode (CncRouter)
+In Rust, call `cut_planning::two_d::cut_plan::plan_cuts(&solution, &options)`.
+The [planner](../../src/two_d/cut_plan.rs) returns `sheet_plans` in layout
+order, the effective costs, and a total score.
 
-The `CncRouter` preset handles both guillotine and non-guillotine layouts.
-Instead of a cut tree, it emits a **tool path** — a per-placement outline
-traversal connecting placements via lift/travel/lower moves:
+- **TableSaw and PanelSaw** reconstruct full-width or full-height splits
+  directly from placements. The planner walks the cut tree depth first,
+  emits `Rotate` on an axis change, and emits `FenceReset` when the position
+  changes on the same axis.
+- **CncRouter** visits the nearest unvisited top-left corner by Manhattan
+  distance, starting at the origin. Each path traces a rectangle and
+  returns to its start. The score includes tool lifts and travel. For
+  tool selection and operation dependencies, use the
+  [contour planner](../../examples/contours.mjs).
 
-- `CutStep2D::LineCut { from_x, from_y, to_x, to_y }` for each finite edge
-  of the placement outline.
-- `CutStep2D::ToolUp` / `CutStep2D::ToolDown` between placements.
-- `CutStep2D::Travel { to_x, to_y }` from the endpoint of one placement to
-  the start of the next.
-
-Placement visit order uses a nearest-neighbor TSP approximation (starting from
-each placement's top-left corner, taking the best tour) to minimize total travel
-distance.
-
-**CNC mode is the fallback for non-guillotine layouts.** If your layout was
-produced by MaxRects, Skyline, or any non-guillotine algorithm and you need a
-cut plan, use `CncRouter`.
-
-### Error semantics
-
-- `CutPlanError::NonGuillotineNotCuttable { sheet_name }` — returned when
-  `TableSaw` or `PanelSaw` is requested but the layout cannot be expressed as
-  a valid guillotine cut sequence. Switch to `CncRouter` or re-solve with
-  `guillotine_required = true`.
-- `CutPlanError::InvalidOptions(String)` — a cost field is negative, `NaN`,
-  or infinite.
-
-### Output shape
-
-```rust
-pub struct SheetCutPlan2D {
-    pub sheet_name: String,
-    pub sheet_index_in_solution: usize,
-    pub total_cost: f64,
-    pub num_cuts: usize,
-    pub num_rotations: usize,
-    pub num_fence_resets: usize,
-    pub num_tool_ups: usize,
-    pub travel_distance: u64,
-    pub steps: Vec<CutStep2D>,
-}
-
-pub struct CutPlanSolution2D {
-    pub preset: CutPlanPreset2D,
-    pub effective_costs: EffectiveCosts2D,  // resolved cost values after overrides
-    pub sheet_plans: Vec<SheetCutPlan2D>,
-    pub total_cost: f64,
-}
-```
-
-For a physical table/panel-saw job with workpiece ancestry, blade bands and
-explicit provenance, use the [workpiece-aware saw planner](saw-planner.md).
-The legacy cut sequence above is a separate layout post-processor.
-It rejects overlapping parts and impossible edge overhangs. The layout
-omits the source kerf, so it can only infer a minimum gap from any overhang.
-Use the saw planner to check against a specific stock and blade width.
+A layout labeled `guillotine: false` can still admit a cut tree. If the
+planner returns `NonGuillotineNotCuttable`, request a new layout with
+`guillotine_required = true`. `InvalidOptions` indicates an invalid cost,
+overflow, or invalid placement geometry.

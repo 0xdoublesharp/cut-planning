@@ -2,19 +2,32 @@
 
 # Cut Planning
 
-Turn a cut list into a printable saw guide or a timed CNC route. Compare
-the fastest plans at each sheet count, keep track of usable offcuts and
-see which piece to pick up for the next pass.
+[![CI](https://github.com/0xdoublesharp/cut-planning/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/0xdoublesharp/cut-planning/actions/workflows/verify.yml)
+[![Rust line and branch coverage gate](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml/badge.svg?branch=main)](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml)
+[![Lean and TLA+](https://img.shields.io/badge/proofs-Lean_%2B_TLA%2B-6554a4)](#formal-verification)
+[![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[Rust API](https://docs.rs/cut-planning) · [Node.js](bindings/node/README.md) · [WebAssembly](bindings/wasm/README.md) · [Examples](examples)
+Turn a cut list into a printable saw guide or a timed CNC route. Compare
+sheet use against cutting time, keep track of usable offcuts, and see which
+piece to pick up for the next pass.
+
+[Rust](docs/rust.md) · [Node.js](bindings/node/README.md) · [WebAssembly](bindings/wasm/README.md) · [Examples](examples)
+
+## Choose a package
+
+For now, [build from source](docs/releasing.md#build-from-source). The first
+[release](https://github.com/0xdoublesharp/cut-planning/releases) will make
+these packages available on crates.io and npm.
+
+| Runtime | Install after release |
+| --- | --- |
+| Rust 1.99+ | `cargo add cut-planning@0.1` |
+| Node.js 18+ | `npm install @0xdoublesharp/cut-planning` |
+| Browser, worker, or Node.js 18+ | `npm install @0xdoublesharp/cut-planning-wasm` |
 
 ## Four panels from one sheet
 
 ![Four 300 mm panels and three 3 mm cuts fit a 1,209 mm sheet](docs/panel-cuts.svg)
-
-```sh
-npm install @0xdoublesharp/cut-planning
-```
 
 ```js
 const { solveWorkshop, renderSawGuide } = require('@0xdoublesharp/cut-planning')
@@ -25,9 +38,14 @@ const job = solveWorkshop({
 require('node:fs').writeFileSync('cuts.html', renderSawGuide(job, 'mm'))
 ```
 
-Open `cuts.html` offline. Use the arrow keys to step through the passes or
-print the complete guide. Each diagram shows the reference edge, blade
-width and which pieces to keep for later cuts.
+The three passes remove 9 mm of material. All three use the same 300 mm
+fence setting. Open `cuts.html` offline and use the arrow keys to step
+through the passes, or print the guide. Each diagram shows the reference
+edge, blade width, and which pieces to keep for later cuts.
+
+Use `solveWorkshop` for a cut list or `plan2dSawCuts` for a layout you
+already have. The [geometric planner](docs/two-d/README.md) sees both
+edges of each 3 mm gap. The saw planner counts each gap as one blade pass.
 
 ## Pick a workflow
 
@@ -38,40 +56,54 @@ width and which pieces to keep for later cuts.
 | Compare sheets and cutting time | `solveWorkshopBySheetCount` | [Material and time](docs/two-d/effort-aware-packing.md) |
 | Combine remnants and new stock | `solveWithInventory` | [Offcut accounting](docs/two-d/reuse.md) |
 | Order contours and tool changes | `planContours` | [Shared edges](examples/contours.mjs) |
+| Route parts in an irregular nest | `planIrregular` | [Nested contours](src/two_d/cnc/nested.rs) |
 | Compare CNC layouts | `solveCncBySheetCount` | [Machine and operation types](bindings/index.d.ts) |
 
 Use one length unit throughout a job. Feed rates are in units per minute,
 acceleration in units per second squared, and setup and loading times in
-seconds. Estimates depend on your machine profile. The planner produces
-schedules. Check workholding, clearances and machine limits before producing
-controller instructions.
+seconds. The planner estimates times from your machine profile. It produces
+schedules and cutting guides. Check workholding, clearances, and machine
+limits before converting a route to G-code.
 
 ## Browser and worker builds
-
-```sh
-npm install @0xdoublesharp/cut-planning-wasm
-```
 
 ```js
 import init, { solveWorkshop } from '@0xdoublesharp/cut-planning-wasm/two-d/web'
 await init()
 ```
 
-Use `/one-d` for bars, `/two-d` for sheets or the full build for irregular
+Use `/one-d` for bars, `/two-d` for sheets, or the full build for irregular
 shapes. Already have placements from [Bin Packing](https://github.com/0xdoublesharp/bin-packing)?
 Use `/planning` to skip loading the layout search. Each variant supports
-[bundlers, browsers and Node.js](bindings/wasm/README.md).
+[bundlers, browsers, and Node.js](bindings/wasm/README.md).
 
 ## Rust
 
-```sh
-cargo add cut-planning@0.1
-```
-
-The default features cover bars and sheets. Enable `irregular` for nested
-contours. Use `solve_2d_indexed` and `SawJob2D::from_indexed` to preserve
+The [Rust quick start](docs/rust.md) uses the default features for bars and
+sheets. Enable `irregular` for nested contours.
+Use `solve_2d_indexed` and `SawJob2D::from_indexed` to preserve
 part identity when labels repeat. See the [Rust example](examples/saw_planner.rs)
 and [saw model](docs/two-d/saw-planner.md).
+
+## Formal verification
+
+Lean proves a [lower bound on saw passes](proofs/Workshop.lean) and checks
+that [accepted cut sequences](proofs/Cutting.lean) account for every piece
+and the material lost to kerf. The [remnant proof](proofs/Remnant.lean)
+checks the remaining length against the compiled Rust calculation.
+[TLA+ proofs](proofs/Cutting.tla) cover blade position and workpiece
+ownership. The [proof suite](docs/releasing.md#coverage-and-proofs) also uses TLC to
+check ordering and completion in finite models and replay example schedules.
+These checks do not establish that every schedule is optimal.
+
+### Test coverage
+
+[![Rust lines 99.81%, branches 99.36%](https://img.shields.io/badge/Rust_0.1.0-99.81%25_lines_%C2%B7_99.36%25_branches-brightgreen)](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml)
+
+The 0.1.0 snapshot on macOS ARM64 covered 2,622 of 2,627 production Rust
+lines and 775 of 780 branches. [CI](.github/workflows/coverage.yml) checks both against a
+99% minimum with all features enabled. The [measurement](scripts/check-coverage.sh)
+excludes test code. JavaScript, WebAssembly, and browser checks run separately.
 
 ## Saw and CNC benchmarks
 
@@ -114,8 +146,8 @@ See the [jobs and reference solvers](scripts/benchmark.py) and
 ## Migrating from Bin Packing 0.7
 
 Keep packing imports in Bin Packing 0.8. Move `plan1dCuts`, `plan2dCuts`,
-`plan2dSawCuts` and their result types here. The [layout post-processor](docs/two-d/README.md)
-returns geometric steps. For machine settings and piece ancestry, pass
+`plan2dSawCuts`, and their result types here. For machine settings and
+piece ancestry, pass
 `{ problem, layouts: solution.layouts, stock_indices, demand_indices }`
 from `solve2dIndexed` to `plan2dSawCuts`.
 

@@ -39,10 +39,21 @@ try {
   const binary = join(dist,'node_modules',platform);
   assert.equal(manifest(binary).name, platform);
   assert.equal(manifest(binary).version, pkg.version);
+  for (const key of ['homepage','bugs','repository','license','engines']) {
+    assert.deepEqual(manifest(binary)[key], pkg[key], key);
+  }
+  assert(manifest(binary).keywords.includes(process.arch));
+  assert(manifest(binary).keywords.includes(process.platform));
   const packages = [pack(wrapper), pack(binary)];
   if (mode === 'all') packages.push(pack(join(dist,'wasm')));
   writeFileSync(join(consumer,'package.json'), '{"private":true}');
   run([...npm, 'install', '--ignore-scripts', '--offline', '--no-audit', '--no-fund', ...packages]);
+  const installed = join(consumer, 'node_modules');
+  const readme = name => readFileSync(join(installed, name, 'README.md'), 'utf8');
+  assert(readme(platform).split(/\r?\n/).includes('npm install ' + pkg.name));
+  const examples = [...readme(pkg.name).matchAll(/```js\r?\n([\s\S]*?)\r?\n```/g)];
+  for (const [,code] of examples) run([process.execPath, '--input-type=commonjs', '-e', code]);
+  assert.match(readFileSync(join(consumer,'cuts.html'),'utf8'), /Pass 3 of 3/);
   copyFileSync(join(here,'packed.mjs'), join(consumer,'packed.mjs'));
   if (mode === 'all') {
     if (process.env.WEBPACK_PATH) {

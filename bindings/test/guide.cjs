@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {chromium} = require(process.env.PLAYWRIGHT_PATH || 'playwright');
 const {solveWorkshop,renderSawGuide} = require(process.env.CUT_PLANNING_DIST + '/node');
@@ -13,10 +14,17 @@ async function run() {
     const page = await browser.newPage({viewport:{width:360,height:740}});
     const errors=[];
     page.on('pageerror',error=>errors.push(error.message));
+    const dir = join(process.env.CUT_PLANNING_DIST, 'wasm');
+    const pkg = require(join(dir, 'package.json'));
+    const example = readFileSync(join(dir, 'README.md'), 'utf8').match(/```js\r?\n([\s\S]*?)\r?\n```/);
+    assert(example, 'Missing browser README example');
+    const imports = {[pkg.name + '/two-d/web']: pkg.exports['./two-d/web'].default};
     // Load the web module exactly as Cutter does, including WASM fetched by a worker.
     await page.route('https://planner.test/**', route => {
       const path = new URL(route.request().url()).pathname;
-      if (path === '/') return route.fulfill({contentType:'text/html',body:'<!doctype html>'});
+      if (path === '/') return route.fulfill({contentType:'text/html',
+        body:`<!doctype html><script type="importmap">${JSON.stringify({imports})}</script>`});
+      if (path === '/example.mjs') return route.fulfill({contentType:'text/javascript', body:example[1]});
       if (path === '/worker.js') return route.fulfill({
         contentType:'text/javascript',
         body: `import init, {solveWorkshop,renderSawGuide} from '/two-d/web.mjs';
@@ -31,6 +39,10 @@ async function run() {
         contentType:path.endsWith('.wasm') ? 'application/wasm' : 'text/javascript'});
     });
     await page.goto('https://planner.test/');
+    const messages = [];
+    page.on('console', message => messages.push(message.text()));
+    await page.evaluate(async () => { await import('/example.mjs'); });
+    assert(messages.includes('3'), 'The browser README example should produce three passes');
     const guide = await page.evaluate(() => new Promise((resolve,reject) => {
       const worker = new Worker('/worker.js',{type:'module'});
       const timer = setTimeout(() => reject(new Error('Worker did not return a guide')),15000);

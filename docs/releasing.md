@@ -1,5 +1,21 @@
 # Build and release
 
+## Build from source
+
+Run the Rust example with the toolchain in [rust-toolchain.toml](../rust-toolchain.toml).
+
+```sh
+git clone --depth 1 --branch v0.8.0 https://github.com/0xdoublesharp/bin-packing.git
+git clone https://github.com/0xdoublesharp/cut-planning.git
+cd cut-planning
+cargo run --locked --example saw_planner
+```
+
+This prints the three passes for four equal panels as JSON. To use the
+crate from a neighboring Rust project, run `cargo add --path ../cut-planning`.
+
+## Build the JavaScript packages
+
 Keep `cut-planning` and the matching `bin-packing` checkout side by side.
 The Rust dependency uses that path during development and the version in
 [Cargo.toml](../Cargo.toml) on crates.io. The npm build copies matching packing
@@ -23,6 +39,33 @@ Use `npm --prefix bindings/node run build` for just the host addon and
 to its Node WASM entry file for `./scripts/check-bindings.sh --skip-build`.
 Set `PLAYWRIGHT_PATH` to Playwright for browser tests and `WEBPACK_PATH` to
 webpack for the production bundle check.
+
+With the native package built, run `node examples/plywood.mjs > cuts.html`
+from the checkout with `CUT_PLANNING_DIST` still set. Open the guide offline.
+Use `node examples/contours.mjs` to compare CNC routes with and without
+a shared edge.
+
+## Coverage and proofs
+
+Use the same environment as the package build. The [coverage job](../.github/workflows/coverage.yml)
+installs the pinned Rust nightly and LLVM tools. Run
+`./scripts/check-coverage.sh` to check the 99% minimum for both production
+lines and branches.
+
+For the [proof suite](../scripts/check-proofs.sh), install the Lean toolchain
+in [lean-toolchain](../proofs/lean-toolchain) with Elan, plus Java and TLAPS.
+Set `TLA2TOOLS` to the absolute path to `tla2tools.jar`. With the packages
+built, run the following from the Cut Planning checkout.
+
+```sh
+export CUT_PLANNING_PROOFS="$(mktemp -d "$TMPDIR/packing-proofs.XXXXXXXX")"
+git -C ../bin-packing archive HEAD:proofs | tar -xf - -C "$CUT_PLANNING_PROOFS"
+./scripts/check-proofs.sh
+```
+
+Lean checks certificates from Rust and the JavaScript packages. TLAPS proves
+the cut and ownership rules. TLC checks the finite workshop model and the
+cut traces.
 
 ## First publication
 

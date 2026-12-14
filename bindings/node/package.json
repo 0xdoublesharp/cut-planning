@@ -1,20 +1,31 @@
 {
   "name": "@0xdoublesharp/cut-planning",
   "version": "0.1.0",
-  "description": "Saw schedules, CNC routing and cutting guides for Node.js",
+  "description": "Plan saw cuts, print cutting guides, reuse offcuts, and route CNC operations in Node.js with native Rust bindings.",
+  "homepage": "https://github.com/0xdoublesharp/cut-planning#readme",
+  "bugs": {
+    "url": "https://github.com/0xdoublesharp/cut-planning/issues"
+  },
+  "keywords": [
+    "cut-planning",
+    "cutting-stock",
+    "cut-list",
+    "saw",
+    "cnc",
+    "toolpath",
+    "offcuts",
+    "woodworking",
+    "optimization",
+    "napi",
+    "nodejs",
+    "typescript"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/0xdoublesharp/cut-planning.git",
     "directory": "bindings/node"
   },
-  "keywords": [
-    "cutting-stock",
-    "cnc",
-    "saw",
-    "cut-list",
-    "napi"
-  ],
   "publishConfig": {
     "access": "public"
   },
