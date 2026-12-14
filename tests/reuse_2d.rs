@@ -707,3 +707,27 @@ fn candidate_selection_never_trades_current_copies_for_future_value() {
     assert!(improved > 0);
     assert!(rejected > 0);
 }
+
+#[test]
+fn permuting_sheets_preserves_a_fractional_reuse_budget() {
+    let mut j = job(100, 100, 100, 100, 0);
+    j.problem.sheets = vec![j.problem.sheets[0].clone(); 3];
+    for (i, sheet) in j.problem.sheets.iter_mut().enumerate() {
+        sheet.name = format!("stock {i}");
+        sheet.cost = [0.1, 0.2, 0.3][i];
+    }
+    j.problem.demands[0].quantity = 3;
+    j.layouts = vec![j.layouts[0].clone(); 3];
+    j.demand_indices = vec![vec![0]; 3];
+    let future = forecast(10, 10, 1, 1.);
+    let limits = ReuseOptions2D { max_material_cost: Some(0.6), ..Default::default() };
+    for order in [[0, 1, 2], [2, 1, 0]] {
+        j.stock_indices = order.to_vec();
+        evaluate_reuse(&j, &future, &limits).expect("affordable in either order");
+        let strict =
+            ReuseOptions2D { max_material_cost: Some(0.6_f64.next_down()), ..limits.clone() };
+        assert!(
+            matches!(evaluate_reuse(&j,&future,&strict),Err(ReuseError2D::MaterialBudget{cost,..}) if cost==0.6)
+        );
+    }
+}

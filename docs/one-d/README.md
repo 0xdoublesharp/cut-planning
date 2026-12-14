@@ -20,9 +20,10 @@ For each `BarCutPlan1D` the planner emits:
 
 Cut positions accumulate each cut length and the original stock kerf. The
 problem is required because `StockLayout1D` does not carry the stock kerf.
-The final cut is omitted when the last piece exactly exhausts usable stock.
-This is a legacy sequence/cost model,
-not the workpiece-aware 2D physical planner.
+Remove `trim` before starting the plan. Positions start at the prepared end
+of the bar. A 100-unit bar with 10 units of trim already yields one 90-unit
+piece after preparation. The plan charges no further cuts or fence resets
+in this case. It excludes the time and cost of preparation.
 
 Fence resets are only emitted when the cut length *changes*. A run of identical
 cuts (e.g., four rails of the same length from one bar) produces a single fence

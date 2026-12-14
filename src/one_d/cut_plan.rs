@@ -94,9 +94,9 @@ pub struct CutPlanSolution1D {
 
 /// Generate a cut plan for a finished 1D solution.
 ///
-/// The `problem` is required (in addition to the `solution`) because cut
-/// positions include cumulative kerf, and kerf is authoritative in the
-/// problem's stock definitions rather than in the solution's derived metrics.
+/// Positions start at the end of the prepared bar. Remove `Stock1D::trim`
+/// before the first step. Preparation time and cost are excluded. Each
+/// separation in the plan uses the kerf from the original problem.
 ///
 /// # Errors
 ///

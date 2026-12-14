@@ -292,6 +292,19 @@ fn legacy_cut_plan_cases(cases: &mut Vec<Value>) {
     });
     cases.push(valid);
 
+    let mut prepared = bar_problem(100, 90, 1);
+    prepared.stock[0].trim = 10;
+    let exact = solve_1d(prepared.clone(), OneDOptions::default()).expect("prepared bar");
+    let plan = bar_plan::plan_cuts(&prepared, &exact, &options).expect("prepared cut plan");
+    assert!(plan.bar_plans[0].steps.is_empty());
+    assert_eq!(plan.total_cost, 0.);
+    cases.push(certificate(
+        "cut_plan_1d",
+        "prepared bar needs no further separation",
+        &json!({ "problem": prepared, "solution": exact, "options": options }),
+        &plan,
+    ));
+
     let defaults = CutPlanOptions1D::default();
     let default_plan =
         bar_plan::plan_cuts(&bars, &result, &defaults).expect("bar plan with default prices");

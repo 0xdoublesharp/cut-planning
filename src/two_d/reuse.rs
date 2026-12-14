@@ -199,15 +199,7 @@ fn validate(forecast: &ReuseForecast2D, options: &ReuseOptions2D) -> Result<(), 
 }
 
 fn check_material(job: &SawJob2D, options: &ReuseOptions2D) -> Result<(), ReuseError2D> {
-    let mut cost = 0.0;
-    for &index in &job.stock_indices {
-        let stock = job
-            .problem
-            .sheets
-            .get(index)
-            .ok_or(ReuseError2D::InvalidOption { field: "source stock index out of range" })?;
-        cost += stock.cost;
-    }
+    let cost = job.problem.material_cost(&job.stock_indices)?;
     if options.max_sheet_count.is_some_and(|limit| job.layouts.len() > limit)
         || options.max_material_cost.is_some_and(|limit| cost > limit)
     {
