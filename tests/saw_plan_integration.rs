@@ -1392,3 +1392,79 @@ fn fence_reach_changes_the_reference_edge_without_increasing_passes() {
         Err(SawPlanError2D::NoLayout)
     ));
 }
+
+fn saw_timing() -> SawTiming {
+    SawTiming {
+        vertical_per_minute: 600.,
+        horizontal_per_minute: 900.,
+        load_seconds: 30.,
+        pass_seconds: 2.,
+        initial_setup_seconds: 1.,
+        setup_change_seconds: 4.,
+        rotation_seconds: 0.,
+        handling_seconds: 0.,
+    }
+}
+
+#[test]
+fn timed_saw_uses_full_pass_lengths_and_rejects_bad_calibration() {
+    let job = strips(3, 1);
+    let timed = |profile| {
+        solve_workshop_by_sheet_count(
+            &job.problem,
+            Default::default(),
+            &Default::default(),
+            Some(profile),
+        )
+    };
+    let profile = saw_timing();
+    let plans = timed(profile).expect("timed strips");
+    let t = plans[0].time.expect("elapsed time");
+    assert_eq!(
+        (t.feed_seconds, t.action_seconds, t.load_seconds, t.total_seconds),
+        (180., 7., 30., 217.)
+    );
+    assert_eq!(plans[0].frontier[0].total_seconds, Some(217.));
+    for bad in [
+        SawTiming { vertical_per_minute: 0., ..profile },
+        SawTiming { horizontal_per_minute: f64::NAN, ..profile },
+        SawTiming { handling_seconds: -1., ..profile },
+        SawTiming { load_seconds: f64::INFINITY, ..profile },
+        SawTiming { vertical_per_minute: f64::MIN_POSITIVE, ..profile },
+    ] {
+        assert!(timed(bad).is_err());
+    }
+}
+
+#[test]
+fn fewer_sheets_can_take_more_passes_and_options_still_bind() {
+    let mut p = strips(3, 1).problem;
+    p.sheets[0].width = 35;
+    p.sheets[0].height = 21;
+    p.demands = [(7, 16), (6, 14), (12, 10), (12, 10), (7, 5), (13, 16), (16, 4)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (width, height))| RectDemand2D {
+            name: i.to_string(),
+            width,
+            height,
+            quantity: 1,
+            can_rotate: true,
+        })
+        .collect();
+    let mut options = WorkshopOptions::default();
+    options.saw.objective = SawObjective2D::WeightedEffort;
+    options.limits.max_solves = 5;
+    let run = |o: &WorkshopOptions| solve_workshop_by_sheet_count(&p, Default::default(), o, None);
+    let choices = run(&options).expect("alternatives");
+    assert_eq!(choices.iter().map(|g| g.best.solution.sheet_count).collect::<Vec<_>>(), [2, 3]);
+    assert!(choices[0].steps.len() > choices[1].steps.len());
+    assert!(choices[0].best.plan.effort_score > choices[1].best.plan.effort_score);
+    assert!(choices.iter().all(|p| p.time.is_none()));
+    options.limits.max_sheet_count = Some(2);
+    let limited = run(&options).expect("sheet cap");
+    assert_eq!(limited.len(), 1);
+    assert_eq!(limited[0].best.solution.sheet_count, 2);
+    options.max_staged_pieces = 0;
+    assert!(run(&options).is_err());
+}

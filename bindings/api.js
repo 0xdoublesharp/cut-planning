@@ -39,6 +39,9 @@ function createPlanner(planJson) {
   function solveWorkshop(problem, workshop, options) {
     return call({ workshop: {problem, workshop: workshop ?? {}, options: options ?? {}} });
   }
+  function solveWorkshopBySheetCount(problem, workshop, options, timing) {
+    return call({ workshop_by_sheet_count: {problem, workshop: workshop ?? {}, options: options ?? {}, timing} });
+  }
   function solveWithInventory(problem, inventory, workshop) {
     return call({ inventory: {problem, inventory, workshop: workshop ?? {}} });
   }
@@ -57,7 +60,11 @@ function createPlanner(planJson) {
   function solveCnc(problem, machine, templates, options, limits, profile) {
     return call({ cnc: { problem, machine, templates, profile, options: options ?? {}, limits: limits ?? {} } });
   }
+  function solveCncBySheetCount(problem, machine, templates, options, limits, profile) {
+    return call({ cnc: { problem, machine, templates, profile, options: options ?? {}, limits: limits ?? {}, by_sheet_count: true } });
+  }
   return {
+    solveWorkshopBySheetCount, solveCncBySheetCount,
     solveWorkshop, renderSawGuide: makeSawGuide, solveWithInventory, solveSpaced, planContours, planIrregular,
     plan1dCuts, plan2dCuts, plan2dSawCuts, evaluateSawLayouts, solveSaw, planRoute, solveCnc,
     plan1d_cuts: plan1dCuts, plan2d_cuts: plan2dCuts,

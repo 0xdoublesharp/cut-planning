@@ -244,6 +244,9 @@ export interface JobPlan {
 export function planRoute(machine: Machine, operations: Operation[], profile?: MotionProfile | null): Route;
 export function solveCnc(problem: TwoDProblem, machine: Machine, templates: Operation[][],
   options?: TwoDOptions | null, limits?: CandidateOptions2D | null, profile?: MotionProfile | null): JobPlan;
+/** Fastest candidate at each sheet count, fewest first. Only explicit material ceilings apply. */
+export function solveCncBySheetCount(problem: TwoDProblem, machine: Machine, templates: Operation[][],
+  options?: TwoDOptions | null, limits?: CandidateOptions2D | null, profile?: MotionProfile | null): JobPlan[];
 export function solveSaw(problem: TwoDProblem, saw?: SawPlanOptions2D | null,
   options?: TwoDOptions | null, limits?: CandidateOptions2D | null): EvaluatedSawLayout2D;
 
@@ -300,6 +303,7 @@ export interface GuideStep {
   outputs: GuidePiece[];
 }
 export interface Tradeoff {
+  total_seconds?: number;
   sheets: number;
   cost: number;
   waste: number;
@@ -310,6 +314,7 @@ export interface Tradeoff {
   staged: number;
 }
 export interface WorkshopPlan {
+  time?: { feed_seconds: number; action_seconds: number; load_seconds: number; total_seconds: number };
   best: EvaluatedSawLayout2D;
   steps: GuideStep[];
   pass_lower_bound: number;
@@ -322,6 +327,20 @@ export interface WorkshopPlan {
 }
 export function solveWorkshop(problem: TwoDProblem, workshop?: WorkshopOptions | null,
   options?: TwoDOptions | null): WorkshopPlan;
+export interface SawTiming {
+  vertical_per_minute: number;
+  horizontal_per_minute: number;
+  load_seconds: number;
+  pass_seconds: number;
+  initial_setup_seconds: number;
+  setup_change_seconds: number;
+  rotation_seconds: number;
+  handling_seconds: number;
+}
+/** Best feasible guide at each sheet count, fewest first. Only explicit material ceilings apply.
+ * Timing replaces the saw objective with elapsed seconds including action costs, feed and loading. */
+export function solveWorkshopBySheetCount(problem: TwoDProblem, workshop?: WorkshopOptions | null,
+  options?: TwoDOptions | null, timing?: SawTiming | null): WorkshopPlan[];
 export function renderSawGuide(job: WorkshopPlan, unit?: string): string;
 export interface Material { grade: string; thickness: number; grain: 'none' | 'x' | 'y' }
 export interface Remnant { id: number; material: Material; width: number; height: number }

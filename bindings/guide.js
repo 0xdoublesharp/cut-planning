@@ -57,6 +57,15 @@ function makeSawGuide(job, unit = '') {
   const whole = best.plan.workpieces.filter(p => !p.parent && p.finished_part)
     .map(p => '<p>Sheet '+(Number(p.id.sheet_index)+1)+' · '+title(p.finished_part)+' · already finished</p>').join('');
   const count = (n, label, plural=label+'s') => Number(n)+' '+(n===1?label:plural);
+  const duration = seconds => {
+    const rounded = Math.round(seconds);
+    return rounded < 60 ? rounded + ' s' : Math.floor(rounded / 60) + ' min ' + (rounded % 60) + ' s';
+  };
+  const time = job.time;
+  const estimate = time ? '<p><strong>Estimated time ' + duration(time.total_seconds) +
+    '</strong><br>Blade travel ' + duration(time.feed_seconds) +
+    ' · Setups, handling and pass overhead ' + duration(time.action_seconds) +
+    ' · Sheet loading ' + duration(time.load_seconds) + '</p>' : '';
   return `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Saw guide</title>
 <style>
@@ -74,6 +83,7 @@ button{cursor:pointer;border:1px solid #b8c2c3;border-radius:8px;background:#fff
 @media print{body{background:white}main{padding:0}nav{display:none}article[hidden]{display:block}article{padding:12px}svg{height:120px}}
 </style><main><h1>Saw guide</h1><p>${count(best.solution.layouts.length,'sheet')} · ${count(steps.length,'pass','passes')} ·
 ${count(best.plan.counts.setup_changes,'setting change')}</p>
+${estimate}
 <p>${steps.length===bound?'Minimum passes for this layout':'Lower bound for this layout is '+escape(bound)+' passes'}</p>
 ${whole}<nav><button id="back">Back</button><button id="next">Next pass</button><button id="all">Show all</button><button id="print">Print</button></nav>
 <section aria-live="polite">${cards}</section></main>

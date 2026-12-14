@@ -8,13 +8,13 @@ use cut_planning::{
         CandidateOptions2D, TwoDOptions, TwoDProblem,
         cnc::{
             Contour, Machine, MotionProfile, Operation, plan_contours, plan_irregular,
-            plan_profiled_route, solve_cnc_profiled,
+            plan_profiled_route, solve_cnc_by_sheet_count, solve_cnc_profiled,
         },
         cut_plan as sheets,
         reuse::{InventoryOrder, solve_with_inventory},
         saw_plan::{
-            SawJob2D, SawPlanOptions2D, WorkshopOptions, evaluate_saw_layouts, plan_saw_cuts,
-            solve_saw, solve_workshop,
+            SawJob2D, SawPlanOptions2D, SawTiming, WorkshopOptions, evaluate_saw_layouts,
+            plan_saw_cuts, solve_saw, solve_workshop, solve_workshop_by_sheet_count,
         },
         spacing::{Clearance2D, solve_2d_spaced},
     },
@@ -44,6 +44,12 @@ enum Request {
         options: SawPlanOptions2D,
     },
     Workshop {
+        problem: TwoDProblem,
+        options: TwoDOptions,
+        workshop: WorkshopOptions,
+    },
+    WorkshopBySheetCount {
+        timing: Option<SawTiming>,
         problem: TwoDProblem,
         options: TwoDOptions,
         workshop: WorkshopOptions,
@@ -84,6 +90,8 @@ enum Request {
         saw: SawPlanOptions2D,
     },
     Cnc {
+        #[serde(default)]
+        by_sheet_count: bool,
         profile: Option<MotionProfile>,
         problem: TwoDProblem,
         options: TwoDOptions,
@@ -103,6 +111,9 @@ pub(super) fn dispatch(input: &str) -> Result<String, Box<dyn std::error::Error>
         }
         Request::Saw { job, options } => to_string(&plan_saw_cuts(&job, &options)?)?,
         Request::Evaluate { job, options } => to_string(&evaluate_saw_layouts(&job, &options)?)?,
+        Request::WorkshopBySheetCount { problem, options, workshop, timing } => {
+            to_string(&solve_workshop_by_sheet_count(&problem, options, &workshop, timing)?)?
+        }
         Request::Workshop { problem, options, workshop } => {
             to_string(&solve_workshop(&problem, options, &workshop)?)?
         }
@@ -124,8 +135,27 @@ pub(super) fn dispatch(input: &str) -> Result<String, Box<dyn std::error::Error>
         Request::SolveSaw { problem, options, limits, saw } => {
             to_string(&solve_saw(&problem, options, &limits, &saw)?)?
         }
-        Request::Cnc { problem, options, limits, machine, templates, profile } => to_string(
-            &solve_cnc_profiled(problem, options, &limits, &machine, &templates, profile)?,
-        )?,
+        Request::Cnc {
+            problem,
+            options,
+            limits,
+            machine,
+            templates,
+            profile,
+            by_sheet_count: true,
+        } => to_string(&solve_cnc_by_sheet_count(
+            problem, options, &limits, &machine, &templates, profile,
+        )?)?,
+        Request::Cnc {
+            problem,
+            options,
+            limits,
+            machine,
+            templates,
+            profile,
+            by_sheet_count: false,
+        } => to_string(&solve_cnc_profiled(
+            problem, options, &limits, &machine, &templates, profile,
+        )?)?,
     })
 }

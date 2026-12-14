@@ -45,6 +45,16 @@ for (const [runtime, solver, planner] of [
   const saw = planner.solveSaw(job.problem);
   assert.equal(saw.plan.counts.cuts,3);
   const workshop = planner.solveWorkshop(job.problem);
+  const byCount = planner.solveWorkshopBySheetCount(job.problem, {limits:{max_sheet_count:1}});
+  assert.deepEqual(byCount,[workshop]);
+  const timing = {vertical_per_minute:600, horizontal_per_minute:900, load_seconds:30, pass_seconds:2,
+    initial_setup_seconds:1, setup_change_seconds:4, rotation_seconds:0, handling_seconds:0};
+  const [timed] = planner.solveWorkshopBySheetCount(job.problem, {}, {}, timing);
+  assert.deepEqual(timed.time, {feed_seconds:180,action_seconds:7,load_seconds:30,total_seconds:217});
+  assert.match(planner.renderSawGuide(timed), /Estimated time 3 min 37 s/);
+  assert.doesNotMatch(planner.renderSawGuide(workshop), /Estimated time/);
+  assert.throws(()=>planner.solveWorkshopBySheetCount(job.problem,{},{},{...timing,vertical_per_minute:0}));
+  assert.throws(()=>planner.solveWorkshopBySheetCount(job.problem,{limits:{max_sheet_count:0}}));
   const {best, steps} = workshop;
   assert.equal(steps.length, workshop.pass_lower_bound);
   assert.equal(steps[1].repeat_setting, true);
@@ -74,6 +84,9 @@ for (const [runtime, solver, planner] of [
   assert.equal(contours.paths[0].operation.tool,1);
   assert.equal(contours.route.total_seconds,12);
   const calibrated = planner.solveCnc(problem,machine,[paths],{},{},{load_seconds:20});
+  const cncByCount = planner.solveCncBySheetCount(problem,machine,[paths],{},{max_waste_area:6},{load_seconds:20});
+  assert.deepEqual(cncByCount,[calibrated]);
+  assert.throws(()=>planner.solveCncBySheetCount(problem,machine,[paths],{}, {max_waste_area:5}));
   assert.equal(calibrated.total_seconds,plan.total_seconds+20);
   const square = width => ({components:[{exterior:{kind:'polygon',vertices:[
     {x:0,y:0},{x:width,y:0},{x:width,y:width},{x:0,y:width}

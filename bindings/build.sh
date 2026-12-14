@@ -45,6 +45,7 @@ echo '{"type":"module"}' > "$out/web/package.json"
 import init, { planJson } from './web/planner.js';
 export default init;
 export const {
+  solveWorkshopBySheetCount, solveCncBySheetCount,
   solveWorkshop, renderSawGuide, solveWithInventory, solveSpaced, planContours, planIrregular,
   plan1dCuts, plan2dCuts, plan2dSawCuts, evaluateSawLayouts, solveSaw, planRoute, solveCnc,
   plan1d_cuts, plan2d_cuts,

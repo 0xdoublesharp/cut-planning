@@ -1,7 +1,8 @@
 //! Plywood layout selection, physical staging and numbered workpiece guides.
 use super::*;
 use crate::two_d::{
-    CandidateOptions2D, TwoDOptions, TwoDProblem, TwoDSolution, lower_bound_2d, visit_2d_candidates,
+    CandidateOptions2D, Selection, TwoDOptions, TwoDProblem, TwoDSolution, lower_bound_2d,
+    visit_2d_candidates,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -89,6 +90,88 @@ pub struct GuideStep {
     pub outputs: Vec<GuidePiece>,
 }
 
+/// Measured pass rates in stock units per minute and fixed costs in seconds.
+/// Vertical and horizontal refer to the original sheet axes.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SawTiming {
+    /// Feed parallel to the sheet Y axis.
+    pub vertical_per_minute: f64,
+    /// Feed parallel to the sheet X axis.
+    pub horizontal_per_minute: f64,
+    /// Loading a fresh sheet, separate from workpiece handling.
+    pub load_seconds: f64,
+    /// Fixed overhead per pass, excluding travel.
+    pub pass_seconds: f64,
+    /// First use of each accessory.
+    pub initial_setup_seconds: f64,
+    /// Resetting an accessory.
+    pub setup_change_seconds: f64,
+    /// One workpiece rotation.
+    pub rotation_seconds: f64,
+    /// One handling operation.
+    pub handling_seconds: f64,
+}
+
+/// Time components of the selected physical schedule.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct SawTime {
+    /// Time feeding material past the blade.
+    pub feed_seconds: f64,
+    /// Pass overheads, handling, turns and accessory changes.
+    pub action_seconds: f64,
+    /// Fresh sheet loading.
+    pub load_seconds: f64,
+    /// Combined estimate.
+    pub total_seconds: f64,
+}
+
+impl SawTiming {
+    fn configure(self, saw: &mut SawPlanOptions2D) -> Result<(), SawPlanError2D> {
+        if ![self.vertical_per_minute, self.horizontal_per_minute]
+            .iter()
+            .all(|&v| v.is_finite() && v > 0.)
+            || !self.load_seconds.is_finite()
+            || self.load_seconds < 0.
+        {
+            return Err(SawPlanError2D::InvalidOption { field: "saw timing" });
+        }
+        saw.objective = SawObjective2D::WeightedEffort;
+        saw.weights = SawWeights2D {
+            cut: self.pass_seconds,
+            initial_setup: self.initial_setup_seconds,
+            setup_change: self.setup_change_seconds,
+            rotation: self.rotation_seconds,
+            handling: self.handling_seconds,
+        };
+        saw.validate()
+    }
+
+    fn estimate(self, plan: &SawPlan2D, sheets: usize) -> Result<SawTime, SawPlanError2D> {
+        let mut feed_seconds = 0.;
+        for op in &plan.operations {
+            if let SawAction2D::Cut { axis, segment, .. } = &op.action {
+                let (length, rate) = match axis {
+                    SawAxis2D::Vertical => {
+                        (segment.from_y.abs_diff(segment.to_y), self.vertical_per_minute)
+                    }
+                    SawAxis2D::Horizontal => {
+                        (segment.from_x.abs_diff(segment.to_x), self.horizontal_per_minute)
+                    }
+                };
+                feed_seconds += f64::from(length) / rate * 60.;
+            }
+        }
+        let action_seconds = plan.effort_score;
+        let load_seconds = self.load_seconds * sheets as f64;
+        let total_seconds = feed_seconds + action_seconds + load_seconds;
+        if !total_seconds.is_finite() {
+            return Err(SawPlanError2D::InvalidOption { field: "saw time overflow" });
+        }
+        Ok(SawTime { feed_seconds, action_seconds, load_seconds, total_seconds })
+    }
+}
+
 /// One non-dominated material and workload combination.
 #[derive(Debug, Clone, Serialize)]
 pub struct Tradeoff {
@@ -104,6 +187,9 @@ pub struct Tradeoff {
     pub setups: usize,
     /// Weighted work including turns and handling.
     pub effort: f64,
+    /// Estimated duration when a timing profile was supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_seconds: Option<f64>,
     /// Simultaneously active sheets.
     pub open: usize,
     /// Peak unfinished pieces.
@@ -117,6 +203,7 @@ impl Tradeoff {
             && self.cuts <= b.cuts
             && self.setups <= b.setups
             && self.effort <= b.effort
+            && self.total_seconds <= b.total_seconds
             && self.open <= b.open
             && self.staged <= b.staged
     }
@@ -127,6 +214,9 @@ impl Tradeoff {
 pub struct WorkshopPlan {
     /// Best replayable schedule within both material and staging limits.
     pub best: EvaluatedSawLayout2D,
+    /// Estimated duration when a timing profile was supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<SawTime>,
     /// Numbered workpiece guide, in authoritative job order.
     pub steps: Vec<GuideStep>,
     /// Lower bound for these exact placements, before changing the layout.
@@ -276,21 +366,58 @@ pub fn solve_workshop(
 /// Same checks as [solve_workshop].
 pub fn search_workshop(
     problem: &TwoDProblem,
+    packing: TwoDOptions,
+    o: &WorkshopOptions,
+    progress: impl FnMut(&EvaluatedSawLayout2D) -> ControlFlow<()>,
+) -> Result<WorkshopPlan, SawPlanError2D> {
+    rank_layouts(problem, packing, o, Selection::Overall, None, progress)?
+        .pop()
+        .ok_or(SawPlanError2D::NoLayout)
+}
+
+/// Best feasible guide at each sheet count found, fewest sheets first.
+/// Only explicit material ceilings apply. The saw objective, workspace,
+/// stop limits and search budgets apply to the entire comparison. A timing
+/// profile replaces effort weights with seconds per action and ranks finished
+/// schedules by total time including blade travel and sheet loads.
+///
+/// # Errors
+/// Same checks as [solve_workshop].
+pub fn solve_workshop_by_sheet_count(
+    problem: &TwoDProblem,
+    packing: TwoDOptions,
+    options: &WorkshopOptions,
+    timing: Option<SawTiming>,
+) -> Result<Vec<WorkshopPlan>, SawPlanError2D> {
+    rank_layouts(problem, packing, options, Selection::BySheetCount, timing, |_| {
+        ControlFlow::Continue(())
+    })
+}
+
+fn rank_layouts(
+    problem: &TwoDProblem,
     mut packing: TwoDOptions,
     o: &WorkshopOptions,
+    selection: Selection,
+    timing: Option<SawTiming>,
     mut progress: impl FnMut(&EvaluatedSawLayout2D) -> ControlFlow<()>,
-) -> Result<WorkshopPlan, SawPlanError2D> {
-    o.saw.validate()?;
+) -> Result<Vec<WorkshopPlan>, SawPlanError2D> {
+    let mut saw = o.saw;
+    if let Some(profile) = timing {
+        profile.configure(&mut saw)?;
+    } else {
+        saw.validate()?;
+    }
     if !(1..=64).contains(&o.max_layouts) || o.max_open_sheets == 0 {
         return Err(SawPlanError2D::InvalidOption { field: "workshop limits" });
     }
     packing.guillotine_required = true;
     packing.min_usable_side = o.saw.min_usable_side;
     let (mut layouts_scored, mut stopped) = (0, false);
-    let mut best: Option<EvaluatedSawLayout2D> = None;
+    let mut winners = BTreeMap::<usize, (EvaluatedSawLayout2D, Option<SawTime>)>::new();
     let mut failure = None;
     let mut frontier: Vec<Tradeoff> = Vec::new();
-    visit_2d_candidates(problem, packing, &o.limits, |c| {
+    visit_2d_candidates(problem, packing, &selection.limits(&o.limits), |c| {
         layouts_scored += 1;
         let job = SawJob2D::from_indexed(problem, &c);
         let s = &c.solution;
@@ -298,7 +425,7 @@ pub fn search_workshop(
             if batch && (s.sheet_count < 2 || o.max_open_sheets == 1) {
                 break;
             }
-            let options = SawPlanOptions2D { batch_across_sheets: batch, ..o.saw };
+            let options = SawPlanOptions2D { batch_across_sheets: batch, ..saw };
             let planned = geometry::validate(&job, &options)
                 .and_then(|()| search::plan_with_stops(&job, &options, o.stops));
             let plan = match planned {
@@ -313,7 +440,16 @@ pub fn search_workshop(
                 continue;
             }
             let counts = plan.counts;
+            let time =
+                match timing.map(|profile| profile.estimate(&plan, s.sheet_count)).transpose() {
+                    Ok(estimate) => estimate,
+                    Err(e) => {
+                        failure.get_or_insert(e);
+                        continue;
+                    }
+                };
             let t = Tradeoff {
+                total_seconds: time.map(|t| t.total_seconds),
                 sheets: s.sheet_count,
                 cost: s.total_cost,
                 waste: s.total_waste_area,
@@ -327,23 +463,35 @@ pub fn search_workshop(
                 frontier.retain(|a| !t.no_worse(a));
                 frontier.push(t);
             }
-            if best.as_ref().is_none_or(|b| {
-                let rank = search::compare_counts(counts, b.plan.counts, &options);
+            let key = selection.group(s.sheet_count);
+            if winners.get(&key).is_none_or(|(b, old)| {
+                let rank = time
+                    .zip(*old)
+                    .map_or(std::cmp::Ordering::Equal, |(a, b)| {
+                        a.total_seconds.total_cmp(&b.total_seconds)
+                    })
+                    .then_with(|| search::compare_counts(counts, b.plan.counts, &options));
                 rank.is_lt()
                     || (rank.is_eq()
                         && (s.is_better_than(&b.solution)
                             || (!b.solution.is_better_than(s)
                                 && (open, staged) < staging(&b.plan))))
             }) {
-                best = Some(EvaluatedSawLayout2D {
-                    solution: s.clone(),
-                    plan,
-                    stock_indices: c.stock_indices.clone(),
-                    demand_indices: c.demand_indices.clone(),
-                });
+                winners.insert(
+                    key,
+                    (
+                        EvaluatedSawLayout2D {
+                            solution: s.clone(),
+                            plan,
+                            stock_indices: c.stock_indices.clone(),
+                            demand_indices: c.demand_indices.clone(),
+                        },
+                        time,
+                    ),
+                );
             }
         }
-        stopped = best.as_ref().is_some_and(|b| progress(b).is_break());
+        stopped = winners.values().next().is_some_and(|(b, _)| progress(b).is_break());
         if stopped || layouts_scored >= o.max_layouts {
             ControlFlow::Break(())
         } else {
@@ -351,22 +499,30 @@ pub fn search_workshop(
         }
     })
     .map_err(SawPlanError2D::Accounting)?;
-    let best = best.ok_or_else(|| failure.unwrap_or(SawPlanError2D::NoLayout))?;
-    let (peak_open_sheets, peak_staged_pieces) = staging(&best.plan);
+    if winners.is_empty() {
+        return Err(failure.unwrap_or(SawPlanError2D::NoLayout));
+    }
     let mut unique = problem.clone();
     for (i, s) in unique.sheets.iter_mut().enumerate() {
         s.name = i.to_string();
     }
     let sheet_lower_bound = lower_bound_2d(&unique).map_err(SawPlanError2D::Accounting)?;
-    Ok(WorkshopPlan {
-        steps: guide(&best.plan),
-        pass_lower_bound: pass_lower_bound(&best.solution),
-        best,
-        sheet_lower_bound,
-        peak_open_sheets,
-        peak_staged_pieces,
-        frontier,
-        layouts_scored,
-        stopped,
-    })
+    Ok(winners
+        .into_values()
+        .map(|(best, time)| {
+            let (peak_open_sheets, peak_staged_pieces) = staging(&best.plan);
+            WorkshopPlan {
+                time,
+                steps: guide(&best.plan),
+                pass_lower_bound: pass_lower_bound(&best.solution),
+                best,
+                sheet_lower_bound,
+                peak_open_sheets,
+                peak_staged_pieces,
+                frontier: frontier.clone(),
+                layouts_scored,
+                stopped,
+            }
+        })
+        .collect())
 }
