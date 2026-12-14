@@ -55,7 +55,10 @@ pub fn check(bytes: &[u8]) {
         demand_indices: vec![vec![0; (rows * cols) as usize]],
         layouts: vec![layout],
     };
-    let plan = plan_saw_cuts(&job, &opts).expect("guillotine grid");
+    let evaluated = evaluate_saw_layouts(&job, &opts).expect("guillotine grid");
+    assert!(evaluated.solution.guillotine);
+    assert_eq!(evaluated.solution.layouts[0].placements, job.layouts[0].placements);
+    let plan = evaluated.plan;
     let root = WorkpieceId2D { sheet_index: 0, bounds: SawRect2D { x: 0, y: 0, width, height } };
     let mut live = BTreeSet::from([root]);
     let area = |r: SawRect2D| u64::from(r.width) * u64::from(r.height);
@@ -88,6 +91,12 @@ pub fn check(bytes: &[u8]) {
 
     let gap = Clearance2D { left: at(0) % 8, right: at(1) % 8, top: at(2) % 8, bottom: at(3) % 8 };
     let layout = solve_2d_spaced(&p, &[gap], 0).expect("valid input").expect("unlimited stock");
+    // Directional gaps can leave a trim narrower than the blade. A physical
+    // schedule is a witness that the packing geometry must accept.
+    if !layout.solution.guillotine {
+        let spaced = SawJob2D::from_indexed(&p, &layout);
+        assert!(plan_saw_cuts(&spaced, &opts).is_err());
+    }
     let mut copies = BTreeSet::new();
     for (s, l) in layout.solution.layouts.iter().enumerate() {
         for (i, a) in l.placements.iter().enumerate() {
