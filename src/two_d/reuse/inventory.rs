@@ -80,7 +80,8 @@ pub struct InventoryPlan {
 /// Prefer an all-remnant plan over purchasing fresh stock, subject to explicit
 /// material and workshop limits. Identical sizes share one stock row and are
 /// consumed in input order. Up to 32 stock types are searched, including fresh
-/// stock. Excess sizes stay on the rack, with tighter fits tried first.
+/// stock. On larger racks, prioritize the tightest fit for each demand
+/// before filling the remaining slots with other low-waste sizes.
 /// Recover only terminal waste from the chosen physical plan. Forecasts do
 /// not consume stock. Persist the returned snapshot atomically in the caller.
 ///
@@ -107,6 +108,10 @@ pub fn solve_with_inventory(
     {
         return Err(ReuseError2D::InvalidOption { field: "inventory" });
     }
+    let fits = |d: &crate::two_d::RectDemand2D, width, height| {
+        d.width <= width && d.height <= height
+            || d.can_rotate && d.height <= width && d.width <= height
+    };
     let mut groups = BTreeMap::<_, VecDeque<u32>>::new();
     for r in &order.available {
         if r.material != order.material || r.width.min(r.height) <= order.kerf.saturating_mul(2) {
@@ -115,10 +120,7 @@ pub fn solve_with_inventory(
         let largest = source
             .demands
             .iter()
-            .filter(|d| {
-                d.width <= r.width && d.height <= r.height
-                    || d.can_rotate && d.height <= r.width && d.width <= r.height
-            })
+            .filter(|d| fits(d, r.width, r.height))
             .map(|d| u64::from(d.width) * u64::from(d.height))
             .max();
         if let Some(area) = largest {
@@ -128,9 +130,27 @@ pub fn solve_with_inventory(
     }
 
     let fresh = source.sheets.len();
+    let slots = 32usize.saturating_sub(fresh);
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    if groups.len() > slots && slots > 0 {
+        // Many near-identical sizes for one part can crowd out the only
+        // usable piece for another. Preserve the spare-area order within ties.
+        let preferred: BTreeSet<_> = source
+            .demands
+            .iter()
+            .filter_map(|d| {
+                groups
+                    .iter()
+                    .map(|(key, _)| *key)
+                    .filter(|&(_, w, h)| fits(d, w, h))
+                    .min_by_key(|&(_, w, h)| u64::from(w) * u64::from(h))
+            })
+            .collect();
+        groups.sort_by_key(|(key, _)| !preferred.contains(key));
+    }
     let mut problem = source.clone();
     let mut selected = Vec::new();
-    for ((_, width, height), ids) in groups.into_iter().take(32usize.saturating_sub(fresh)) {
+    for ((_, width, height), ids) in groups.into_iter().take(slots) {
         problem.sheets.push(Sheet2D {
             name: format!("R{}", ids[0]),
             width,

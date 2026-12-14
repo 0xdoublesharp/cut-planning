@@ -1536,3 +1536,33 @@ fn inventory_groups_identical_remnants_and_honors_explicit_caps() {
     assert!(single.consumed.is_empty());
     assert_eq!(single.workshop.best.solution.total_cost, 1.);
 }
+
+#[test]
+fn inventory_keeps_the_only_remnant_that_fits_a_large_demand() {
+    use cut_planning::two_d::reuse::*;
+    let material = Material { grade: "birch".into(), thickness: 18, grain: Grain::None };
+    let mut problem = strips(0, 1).problem;
+    problem.demands[0].height = 300;
+    problem.demands[0].quantity = 1;
+    problem.demands.push(RectDemand2D {
+        name: "top".into(),
+        width: 1000,
+        height: 600,
+        quantity: 1,
+        can_rotate: false,
+    });
+    let mut available: Vec<_> = (0..40)
+        .map(|id| Remnant { id, material: material.clone(), width: 300 + id, height: 300 })
+        .collect();
+    available.push(Remnant { id: 40, material: material.clone(), width: 1040, height: 600 });
+    let order =
+        InventoryOrder { material, kerf: 0, next_id: 41, available, forecast: Default::default() };
+    for _ in 0..2 {
+        let mut result = solve_with_inventory(&problem, &order, &WorkshopOptions::default())
+            .expect("both sizes available");
+        result.consumed.sort_unstable();
+        assert_eq!(result.consumed, [0, 40]);
+        assert_eq!(result.workshop.best.solution.total_cost, 0.);
+        problem.sheets.clear();
+    }
+}
