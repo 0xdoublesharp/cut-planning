@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: 0xdoublesharp/bin-packing
-          ref: v0.8.0
+          ref: v0.8.1
           path: bin-packing
           persist-credentials: false
       - name: Install pinned Lean toolchain

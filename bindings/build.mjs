@@ -99,7 +99,7 @@ Install [${name}](https://www.npmjs.com/package/${name}) with optional
 dependencies enabled. npm selects this binary automatically on matching systems.
 
 \`\`\`sh
-npm install ${name}
+npm install ${name}${version.includes('-rc.') ? '@next' : ''}
 \`\`\`
 
 The main package includes the JavaScript API and TypeScript declarations.

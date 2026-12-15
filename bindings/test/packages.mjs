@@ -50,7 +50,7 @@ try {
   run([...npm, 'install', '--ignore-scripts', '--offline', '--no-audit', '--no-fund', ...packages]);
   const installed = join(consumer, 'node_modules');
   const readme = name => readFileSync(join(installed, name, 'README.md'), 'utf8');
-  assert(readme(platform).split(/\r?\n/).includes('npm install ' + pkg.name));
+  assert(readme(platform).split(/\r?\n/).includes('npm install ' + pkg.name + (pkg.version.includes('-rc.') ? '@next' : '')));
   const examples = [...readme(pkg.name).matchAll(/```js\r?\n([\s\S]*?)\r?\n```/g)];
   for (const [,code] of examples) run([process.execPath, '--input-type=commonjs', '-e', code]);
   assert.match(readFileSync(join(consumer,'cuts.html'),'utf8'), /Pass 3 of 3/);

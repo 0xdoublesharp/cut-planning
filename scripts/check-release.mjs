@@ -19,7 +19,7 @@ const crate = metadata.packages.find(p => p.name === 'cut-planning');
 const {version} = crate;
 const dependency = crate.dependencies.find(d => d.name === 'bin-packing');
 assert.equal(crate.publish, null);
-assert.match(version, /^\d+\.\d+\.\d+$/);
+assert.match(version, /^\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?$/);
 assert.equal(dependency.req, '^' + read('../bin-packing/Cargo.toml').match(/^version = "([^"]+)"/m)[1]);
 assert.equal(dependency.req, '^' + solver.version);
 for (const source of [checks, workflow]) {

@@ -1,6 +1,6 @@
 [package]
 name = "cut-planning"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 edition = "2024"
 repository = "https://github.com/0xdoublesharp/cut-planning"
 documentation = "https://docs.rs/cut-planning"
@@ -37,7 +37,7 @@ irregular = ["bin-packing/irregular"]
 parallel = ["bin-packing/parallel"]
 
 [dependencies]
-bin-packing = { version = "0.8.0", path = "../bin-packing/crates/bin-packing", default-features = false }
+bin-packing = { version = "0.8.1", path = "../bin-packing/crates/bin-packing", default-features = false }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 

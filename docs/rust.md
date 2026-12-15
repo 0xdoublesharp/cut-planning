@@ -18,7 +18,7 @@ Use Rust 1.99 or later. To try the example from a checkout, follow the
 Run `cargo doc --all-features --no-deps --open` there to browse the Rust API.
 
 ```sh
-cargo add cut-planning@0.1
+cargo add cut-planning@0.1.0-rc.1
 ```
 
 ```rust

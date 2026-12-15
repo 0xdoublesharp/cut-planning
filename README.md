@@ -20,16 +20,14 @@ layout search. If you already have a layout, pass it straight to the planner.
 For placement coordinates and material estimates alone, use
 [Bin Packing](https://github.com/0xdoublesharp/bin-packing).
 
-**Try it before the first release.** [Build from source](docs/releasing.md#build-from-source)
-and run `cargo run --locked --example saw_planner` to see the three passes below.
-The registry commands become available after the first
-[release](https://github.com/0xdoublesharp/cut-planning/releases).
+To run the Rust example locally, [build from source](docs/releasing.md#build-from-source)
+and run `cargo run --locked --example saw_planner`.
 
-| Runtime | Install after release |
+| Runtime | Install the release candidate |
 | --- | --- |
-| Rust 1.99+ | `cargo add cut-planning@0.1` |
-| Node.js 18+ | `npm install @0xdoublesharp/cut-planning` |
-| Browser, worker, or Node.js 18+ | `npm install @0xdoublesharp/cut-planning-wasm` |
+| Rust 1.99+ | `cargo add cut-planning@0.1.0-rc.1` |
+| Node.js 18+ | `npm install @0xdoublesharp/cut-planning@next` |
+| Browser, worker, or Node.js 18+ | `npm install @0xdoublesharp/cut-planning-wasm@next` |
 
 ## Four panels from one sheet
 

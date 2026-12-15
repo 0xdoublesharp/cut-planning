@@ -5,7 +5,7 @@
 Run the Rust example with the toolchain in [rust-toolchain.toml](../rust-toolchain.toml).
 
 ```sh
-git clone --depth 1 --branch v0.8.0 https://github.com/0xdoublesharp/bin-packing.git
+git clone --depth 1 --branch v0.8.1 https://github.com/0xdoublesharp/bin-packing.git
 git clone https://github.com/0xdoublesharp/cut-planning.git
 cd cut-planning
 cargo run --locked --example saw_planner
@@ -72,15 +72,16 @@ Rust planner changes reaching `main`, and on manual dispatch. The hosted
 job checks Rust certificates. Use the local package builds above to include
 JavaScript certificates.
 
-## First publication
+## First publication with a release candidate
 
 Bin Packing must be on crates.io at the required version and the matching
-GitHub tag must exist. For 0.1.0 those are `bin-packing 0.8.0` and `v0.8.0`.
+GitHub tag must exist. For 0.1.0 those are `bin-packing 0.8.1` and `v0.8.1`.
 The path dependency alone cannot pass a registry dry run.
 
-1. Create the public `0xdoublesharp/cut-planning` repository, push the reviewed
-   commit to `main` and enable GitHub Actions. Restrict who can push `v*` tags.
-   Confirm access to publish under the npm organization and to create a crate.
+1. Set the crate, bindings, lockfiles and optional dependencies to `0.1.0-rc.1`.
+   Push the candidate to `main` and verify CI, coverage and proofs.
+   Restrict who can push release tags. Check that you can publish a new
+   crate and publish under the npm organization.
 2. In **Actions → Release Cut Planning → Run workflow**, select
    `main` and the matching Bin Packing tag. This reuses the Linux x64, wrapper and
    WASM packages tested by [CI](../.github/workflows/ci.yml), builds the
@@ -117,15 +118,15 @@ cargo publish -p cut-planning --locked --dry-run
 for archive in "$stage"/packages/*-darwin-* "$stage"/packages/*-linux-* \
   "$stage"/packages/*-win32-* "$stage"/packages/*-wasm-* \
   "$stage"/packages/*-planning-[0-9]*; do
-  npm publish "$archive" --ignore-scripts --access public
+  npm publish "$archive" --ignore-scripts --access public --tag next
 done
 ```
 
 6. Confirm all eight versions on npm and the crate on crates.io. Under
    **GitHub → Settings → Secrets and variables → Actions → Variables**, add
-   the repository variable `MANUALLY_PUBLISHED_TAG` with value `v0.1.0`.
+   the repository variable `MANUALLY_PUBLISHED_TAG` with value `v0.1.0-rc.1`.
    Push that tag on the rehearsed commit. [release.yml](../.github/workflows/release.yml)
-   rechecks the artifacts and creates the GitHub release. Only that exact
+   rechecks the artifacts and creates the GitHub prerelease. Only that exact
    tag skips registry uploads. Leave the variable in place to protect retries.
 
 ## Trusted publishing for subsequent versions
@@ -161,7 +162,16 @@ for package in $(node -p 'const p = require("./bindings/node/package.json");
 done
 ```
 
-Rehearse the new version by manual dispatch. Pushing its matching stable
-`vMAJOR.MINOR.PATCH` tag then publishes the packages, crate and GitHub
-release. After a partial upload, check each registry and recover only
+## Releases with OIDC
+
+For the first stable release, change all package versions to `0.1.0` and
+switch installation examples from the candidate to the stable packages.
+Leave `MANUALLY_PUBLISHED_TAG` set to the original bootstrap tag.
+
+For each release, check CI, coverage and proofs on `main`, then rehearse
+that commit by manual dispatch. Push the matching `vMAJOR.MINOR.PATCH` tag
+on the same commit to publish the crate, npm packages under `latest`, and
+the GitHub release. A `-rc.N` suffix selects npm `next` and a GitHub
+prerelease. Verify the published versions, npm provenance, crate checksum
+and a clean install. After a partial upload, check each registry and recover only
 missing artifacts from the same run.

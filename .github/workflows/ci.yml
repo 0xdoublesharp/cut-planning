@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  PACKING_REF: ${{ inputs.packing_ref || 'v0.8.0' }}
+  PACKING_REF: ${{ inputs.packing_ref || 'v0.8.1' }}
   RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
 
 defaults:
