@@ -62,6 +62,33 @@ indices start at zero. The example uses millimeters, millimeters per
 minute, and seconds. Supply tool-center paths and your machine's rates
 to estimate cutting time.
 
+## From layout to machine operations
+
+The bird names refer to the [Bin Packing](https://github.com/0xdoublesharp/bin-packing#choose-a-solver) layouts. A layout tells you where the parts fit.
+A plan tells you which piece to pick up, where to cut and when to change settings.
+
+| Input | How the planner uses it |
+| --- | --- |
+| ![Harrier](https://raw.githubusercontent.com/0xdoublesharp/bin-packing/main/docs/solvers/harrier.png) | **Harrier · bars** — `plan1dCuts` uses the original stock and packed lengths. It keeps the stop setting for consecutive equal lengths and skips the last cut if the remaining piece already fits. |
+| ![Kestrel](https://raw.githubusercontent.com/0xdoublesharp/bin-packing/main/docs/solvers/kestrel.png) | **Kestrel · sheets** — `plan2dSawCuts` follows each workpiece through the splits. Each pass removes a blade-width strip. The plan records which edge touches the fence and which pieces the pass produces. |
+| ![Beaver with a cutting diagram](https://raw.githubusercontent.com/0xdoublesharp/cut-planning/main/docs/workshop.png) | **Workshop · parts list** — `solveWorkshopBySheetCount` schedules competing layouts. Limit the number of open sheets and pieces set aside. Supply a timing profile to compare the best estimated time found at each sheet count. |
+| ![Osprey](https://raw.githubusercontent.com/0xdoublesharp/bin-packing/main/docs/solvers/osprey.png) | **Osprey · nested parts** — `planIrregular` accepts a complete polygon layout on a scaled grid. It schedules parts inside a hole before cutting the surrounding pocket. Supply the permitted tools for each part. |
+
+### Sheet count, cutting time and offcuts
+
+Compare `job.time.total_seconds` and `job.steps.length` across timed workshop plans.
+A layout with fewer sheets can take longer if it calls for more fence changes
+or rotations. `solveWithInventory` tries compatible offcuts before new stock.
+After accepting a plan, save `available` and `next_id` together for the next job.
+
+### CNC routing
+
+For prepared CNC paths, `planRoute` looks for the fastest order
+while respecting prerequisites. It uses exact search through 14 operations
+and can handle up to 20 exactly when dependencies narrow the choices.
+Larger jobs start with greedy routes and try moving groups of operations.
+A true `exact_order` confirms a minimum time under the machine profile.
+
 ## Choose a planner
 
 | Input | Function |
