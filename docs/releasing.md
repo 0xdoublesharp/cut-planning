@@ -122,7 +122,12 @@ for archive in "$stage"/packages/*-darwin-* "$stage"/packages/*-linux-* \
 done
 ```
 
-6. Confirm all eight versions on npm and the crate on crates.io. Under
+6. Confirm all eight versions on npm and the crate on crates.io. Check
+   `npm dist-tag ls PACKAGE` for each first upload. Verify that `next`
+   points to the candidate and check whether npm also assigned `latest`.
+   If it did, remove only the candidate's `latest` alias before stable
+   publication. Keep `next` on the candidate.
+7. Under
    **GitHub → Settings → Secrets and variables → Actions → Variables**, add
    the repository variable `MANUALLY_PUBLISHED_TAG` with value `v0.1.0-rc.1`.
    Push that tag on the rehearsed commit. [release.yml](../.github/workflows/release.yml)

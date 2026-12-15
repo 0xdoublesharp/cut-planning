@@ -1,6 +1,6 @@
 [package]
 name = "cut-planning"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 edition = "2024"
 repository = "https://github.com/0xdoublesharp/cut-planning"
 documentation = "https://docs.rs/cut-planning"

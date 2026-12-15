@@ -11,7 +11,7 @@ running time. Compute locally in a browser, worker, or Node.js 18+.
 Layout search and TypeScript types are included. No native addon is required.
 
 ```sh
-npm install @0xdoublesharp/cut-planning-wasm@next
+npm install @0xdoublesharp/cut-planning-wasm
 ```
 
 ## Fit four panels on one sheet

@@ -9,7 +9,7 @@ track usable offcuts, and plan CNC routes. Cut Planning re-exports the
 [Bin Packing](https://crates.io/crates/bin-packing) types so Rust applications
 can pass layouts directly to the planner.
 
-[Rust modules](https://github.com/0xdoublesharp/cut-planning/tree/main/src) · [Examples](https://github.com/0xdoublesharp/cut-planning/tree/main/examples) · [GitHub](https://github.com/0xdoublesharp/cut-planning)
+[API documentation](https://docs.rs/cut-planning) · [Examples](https://github.com/0xdoublesharp/cut-planning/tree/main/examples) · [GitHub](https://github.com/0xdoublesharp/cut-planning)
 
 ## Schedule three cuts for four panels
 
@@ -18,7 +18,7 @@ Use Rust 1.99 or later. To try the example from a checkout, follow the
 Run `cargo doc --all-features --no-deps --open` there to browse the Rust API.
 
 ```sh
-cargo add cut-planning@0.1.0-rc.1
+cargo add cut-planning@0.1
 ```
 
 ```rust

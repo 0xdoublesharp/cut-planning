@@ -3,6 +3,10 @@
 # Cut Planning
 
 [![CI](https://github.com/0xdoublesharp/cut-planning/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/0xdoublesharp/cut-planning/actions/workflows/ci.yml)
+[![crate](https://img.shields.io/crates/v/cut-planning)](https://crates.io/crates/cut-planning)
+[![npm](https://img.shields.io/npm/v/@0xdoublesharp/cut-planning)](https://www.npmjs.com/package/@0xdoublesharp/cut-planning)
+[![WASM](https://img.shields.io/npm/v/@0xdoublesharp/cut-planning-wasm?label=wasm)](https://www.npmjs.com/package/@0xdoublesharp/cut-planning-wasm)
+[![docs](https://docs.rs/cut-planning/badge.svg)](https://docs.rs/cut-planning)
 [![Rust line and branch coverage gate](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml/badge.svg?branch=main)](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml)
 [![Lean and TLA+](https://img.shields.io/badge/proofs-Lean_%2B_TLA%2B-6554a4)](#formal-verification)
 [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
@@ -23,11 +27,11 @@ For placement coordinates and material estimates alone, use
 To run the Rust example locally, [build from source](docs/releasing.md#build-from-source)
 and run `cargo run --locked --example saw_planner`.
 
-| Runtime | Install the release candidate |
+| Runtime | Install |
 | --- | --- |
-| Rust 1.99+ | `cargo add cut-planning@0.1.0-rc.1` |
-| Node.js 18+ | `npm install @0xdoublesharp/cut-planning@next` |
-| Browser, worker, or Node.js 18+ | `npm install @0xdoublesharp/cut-planning-wasm@next` |
+| Rust 1.99+ | `cargo add cut-planning@0.1` |
+| Node.js 18+ | `npm install @0xdoublesharp/cut-planning` |
+| Browser, worker, or Node.js 18+ | `npm install @0xdoublesharp/cut-planning-wasm` |
 
 ## Four panels from one sheet
 

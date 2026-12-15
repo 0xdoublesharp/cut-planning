@@ -14,7 +14,7 @@ macOS, glibc Linux, or Windows on x64 or ARM64. On other platforms, use
 [WebAssembly for Node.js](https://github.com/0xdoublesharp/cut-planning/blob/main/bindings/wasm/README.md).
 
 ```sh
-npm install @0xdoublesharp/cut-planning@next
+npm install @0xdoublesharp/cut-planning
 ```
 
 ## Make a printable saw guide
