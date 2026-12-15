@@ -6,18 +6,22 @@
 [![Rust line and branch coverage gate](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml/badge.svg?branch=main)](https://github.com/0xdoublesharp/cut-planning#test-coverage)
 [![MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/0xdoublesharp/cut-planning/blob/main/LICENSE)
 
-Turn a cut list into a printable saw guide, compare sheet cost against machine
-time, or order CNC cuts so slots come before outlines. Layout search and
-TypeScript declarations are included.
-Keep optional dependencies enabled so npm selects the native binary for
-macOS, glibc Linux, or Windows on x64 or ARM64. On other platforms, use
-[WebAssembly for Node.js](https://github.com/0xdoublesharp/cut-planning/blob/main/bindings/wasm/README.md).
+**Give customers a material quote and the shop a cutting plan.** Turn a
+parts list into a printable saw guide or a timed CNC route. The native
+Node.js package includes layout search and TypeScript declarations.
+
+| Job | What you can do |
+| --- | --- |
+| ![Harrier](https://raw.githubusercontent.com/0xdoublesharp/bin-packing/main/docs/solvers/harrier.png) | **Bars and rails** — Keep the same stop setting for equal lengths in a row. Skip the last cut when the remaining piece is already the right length. |
+| ![Kestrel](https://raw.githubusercontent.com/0xdoublesharp/bin-packing/main/docs/solvers/kestrel.png) | **Sheet goods** — Follow the cuts from a full sheet to finished panels. Each step shows the reference edge and which pieces to keep. |
+| ![Beaver with a cutting diagram](https://raw.githubusercontent.com/0xdoublesharp/cut-planning/main/docs/workshop.png) | **Workshop planning** — Compare the time you could save with an extra sheet. Set limits on open sheets and parts waiting for another cut. |
+| ![Osprey](https://raw.githubusercontent.com/0xdoublesharp/bin-packing/main/docs/solvers/osprey.png) | **CNC routing** — Cut slots before outlines, plan tool changes, and cut parts nested inside a hole before releasing the surrounding material. |
+
+## Make a printable saw guide
 
 ```sh
 npm install @0xdoublesharp/cut-planning
 ```
-
-## Make a printable saw guide
 
 Save as `panels.cjs` and run `node panels.cjs`. The dimensions are in mm.
 Set `kerf` to the width of material removed by each blade pass and
@@ -62,32 +66,28 @@ indices start at zero. The example uses millimeters, millimeters per
 minute, and seconds. Supply tool-center paths and your machine's rates
 to estimate cutting time.
 
-## From layout to machine operations
+## Sheet count, cutting time, and offcuts
 
-The bird names refer to the [Bin Packing](https://github.com/0xdoublesharp/bin-packing#choose-a-solver) layouts. A layout tells you where the parts fit.
-A plan tells you which piece to pick up, where to cut and when to change settings.
-
-| Input | How the planner uses it |
-| --- | --- |
-| ![Harrier](https://raw.githubusercontent.com/0xdoublesharp/bin-packing/main/docs/solvers/harrier.png) | **Harrier · bars** — `plan1dCuts` uses the original stock and packed lengths. It keeps the stop setting for consecutive equal lengths and skips the last cut if the remaining piece already fits. |
-| ![Kestrel](https://raw.githubusercontent.com/0xdoublesharp/bin-packing/main/docs/solvers/kestrel.png) | **Kestrel · sheets** — `plan2dSawCuts` follows each workpiece through the splits. Each pass removes a blade-width strip. The plan records which edge touches the fence and which pieces the pass produces. |
-| ![Beaver with a cutting diagram](https://raw.githubusercontent.com/0xdoublesharp/cut-planning/main/docs/workshop.png) | **Workshop · parts list** — `solveWorkshopBySheetCount` schedules competing layouts. Limit the number of open sheets and pieces set aside. Supply a timing profile to compare the best estimated time found at each sheet count. |
-| ![Osprey](https://raw.githubusercontent.com/0xdoublesharp/bin-packing/main/docs/solvers/osprey.png) | **Osprey · nested parts** — `planIrregular` accepts a complete polygon layout on a scaled grid. It schedules parts inside a hole before cutting the surrounding pocket. Supply the permitted tools for each part. |
-
-### Sheet count, cutting time and offcuts
-
-Compare `job.time.total_seconds` and `job.steps.length` across timed workshop plans.
 A layout with fewer sheets can take longer if it calls for more fence changes
 or rotations. `solveWithInventory` tries compatible offcuts before new stock.
 After accepting a plan, save `available` and `next_id` together for the next job.
 
-### CNC routing
+## CNC routing
 
 For prepared CNC paths, `planRoute` looks for the fastest order
 while respecting prerequisites. It uses exact search through 14 operations
 and can handle up to 20 exactly when dependencies narrow the choices.
 Larger jobs start with greedy routes and try moving groups of operations.
 A true `exact_order` confirms a minimum time under the machine profile.
+
+For nested parts, pass a complete polygon layout on a scaled grid to
+`planIrregular` with the permitted tools for each part.
+
+## Installation and platform support
+
+Keep optional dependencies enabled so npm selects the native binary for
+macOS, glibc Linux, or Windows on x64 or ARM64. On other platforms, use
+[WebAssembly for Node.js](https://github.com/0xdoublesharp/cut-planning/blob/main/bindings/wasm/README.md).
 
 ## Choose a planner
 
