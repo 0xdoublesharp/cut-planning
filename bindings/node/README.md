@@ -77,11 +77,44 @@ After accepting a plan, save `available` and `next_id` together for the next job
 For prepared CNC paths, `planRoute` looks for the fastest order
 while respecting prerequisites. It uses exact search through 14 operations
 and can handle up to 20 exactly when dependencies narrow the choices.
-Larger jobs start with greedy routes and try moving groups of operations.
+Through 512 operations, the planner also tries moving groups of operations
+on heuristic routes. Larger sheets compare two spatial searches, one favoring
+the mounted tool. Each sheet accepts up to 250,000 operations and 4 million
+prerequisite references. Contour input allows 4 million vertices per sheet.
+For dense contours the planner samples fewer entry points to keep at most
+2 million entry and tool combinations. Every approved tool remains eligible.
 A true `exact_order` confirms a minimum time under the machine profile.
 
 For nested parts, pass a complete polygon layout on a scaled grid to
 `planIrregular` with the permitted tools for each part.
+
+### Large orders and CAD paths
+
+For rectangular jobs, `startCnc` takes the same arguments as `solveCnc`.
+It scores the candidate layouts once and returns a single-use stream. Call
+`summary()` for the winning job's estimated time, operation count and rejected
+layouts. Pull each sheet with `nextSheet()` or iterate with `for...of`.
+Each sheet includes the layout, source rows, copy indices and routed plan.
+The optional final configuration controls `cache_bytes` for repeated sheets.
+`max_output_operations` and `max_output_prerequisites` apply only when
+collecting complete jobs with `solveCnc` or `solveCncBySheetCount`.
+The defaults allow 4 million operations and 16 million prerequisite references.
+
+For an existing nest, use `startIrregular` for integer grid paths or
+`startIrregularPrecise` for signed coordinates, lines, arcs and circles.
+Both validate the complete layout upfront and deliver one sheet at a time.
+`planIrregularPrecise` collects all sheets. Precision options include
+`source_unit` and `output_unit` (both default to `mm` and also accept
+`inch`), the `origin` in source units and `y_down`. Supply machine rates
+and clearances in output units. For fractional gaps, supply `tool_clearances`
+with one minimum per machine tool. Each minimum can only increase the
+tool's integer clearance. To approximate arcs with lines, set
+`linearize` and specify a positive `max_deviation` in output units.
+
+Streams are synchronous. Track progress with `delivered` and check
+`status === 'completed'` before treating the order as finished. A completed
+stream returns `null` on further pulls. Breaking out of a loop releases the
+remaining work. When pulling manually, call `cancel()` or `dispose()` to stop early.
 
 ## Installation and platform support
 

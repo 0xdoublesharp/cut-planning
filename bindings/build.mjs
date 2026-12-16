@@ -28,7 +28,7 @@ const sheets = ['plan2dCuts', 'plan2d_cuts', 'plan2dSawCuts', 'evaluateSawLayout
 const variants = [
   ['', [], all],
   ['one-d', ['one-d'], bars],
-  ['two-d', ['two-d', 'optimize'], all.filter(name => !bars.includes(name) && name !== 'planIrregular')],
+  ['two-d', ['two-d', 'optimize'], all.filter(name => !bars.includes(name) && !name.includes('Irregular'))],
   ['planning', ['one-d', 'two-d'], [...bars, ...sheets]],
 ];
 
@@ -56,11 +56,12 @@ function stage(project) {
 
 function wrapper(entry, names, esm = false) {
   const api = read('api.js') + (names.includes('renderSawGuide') ? read('guide.js') : '');
-  const load = esm ? `import { planJson } from '${entry}';` : `const { planJson } = require('${entry}');`;
+  const bridge = names.includes('startCnc') ? 'planJson, SheetCursor' : 'planJson';
+  const load = esm ? `import { ${bridge} } from '${entry}';` : `const { ${bridge} } = require('${entry}');`;
   // Explicit property assignments also support named ESM imports from CommonJS.
   const expose = esm
-    ? `export const { ${names.join(', ')} } = createPlanner(planJson);`
-    : ['const planner = createPlanner(planJson);', ...names.map(name => `exports.${name} = planner.${name};`)].join('\n');
+    ? `export const { ${names.join(', ')} } = createPlanner(${bridge});`
+    : [`const planner = createPlanner(${bridge});`, ...names.map(name => `exports.${name} = planner.${name};`)].join('\n');
   return [load, api, expose, ''].join('\n');
 }
 
@@ -121,6 +122,13 @@ function wasm() {
       mkdirSync(engine, {recursive:true});
       execFileSync(process.env.WASM_BINDGEN || 'wasm-bindgen',
         ['--target',flavor,'--out-dir',engine,'--out-name','planner',binary], {stdio:'inherit'});
+      // The generated cursor includes Symbol.dispose even when the caller
+      // targets ES2022 and only imports the default web initializer.
+      const typings = join(engine, 'planner.d.ts');
+      const generated = readFileSync(typings, 'utf8');
+      if (generated.includes('[Symbol.dispose]')) {
+        writeFileSync(typings, '/// <reference lib="esnext.disposable" />\n' + generated);
+      }
       writeJSON(join(engine,'package.json'), {type:esm ? 'module' : 'commonjs'});
       const entry = './' + flavor + '/planner.js';
       const init = flavor === 'web' ? `export { default } from '${entry}';\n` : '';

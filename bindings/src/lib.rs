@@ -5,6 +5,8 @@
 #![warn(missing_docs)]
 
 mod request;
+#[cfg(any(feature = "optimize", feature = "irregular"))]
+mod session;
 #[cfg(feature = "two-d")]
 mod two_d_input;
 use request::dispatch;

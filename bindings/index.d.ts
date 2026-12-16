@@ -1,4 +1,4 @@
-import type { OneDProblem, OneDSolution, Sheet2D, IrregularProblem, IrregularSolution, TwoDProblem, TwoDSolution, Placement2D, TwoDOptions, CandidateOptions2D, IndexedSolution2D } from '@0xdoublesharp/bin-packing'
+import type { OneDProblem, OneDSolution, Sheet2D, SheetLayout2D, Point2D, CurveSegment2D, IrregularProblem, IrregularSolution, TwoDProblem, TwoDSolution, Placement2D, TwoDOptions, CandidateOptions2D, IndexedSolution2D } from '@0xdoublesharp/bin-packing'
 // ---------------------------------------------------------------------------
 // Cut planning
 // ---------------------------------------------------------------------------
@@ -235,18 +235,65 @@ export interface SheetPlan {
   placement_indices: number[];
   route: Route;
 }
+export interface CncOptions {
+  /** Repeated sheet cache budget. Zero disables caching. */
+  cache_bytes?: number;
+  /** Limits retained output in the collecting APIs. */
+  max_output_operations?: number;
+  max_output_prerequisites?: number;
+}
+export interface SheetRejection {
+  sheet_count: number;
+  sheet_index: number;
+  resource: 'operations' | 'prerequisites';
+  observed: number;
+  limit: number;
+}
+export interface CncSummary {
+  sheet_count: number;
+  operation_count: number;
+  total_seconds: number;
+  candidates_scored: number;
+  rejections: SheetRejection[];
+}
+export interface PlannedSheet {
+  sheet_index: number;
+  stock_index: number;
+  layout: SheetLayout2D;
+  demand_indices: number[];
+  copy_indices: number[];
+  plan: SheetPlan;
+}
+/** Synchronous, single-pass iterator. Breaking out of a for-of loop closes it. */
+export interface SheetStream<T, S = { sheet_count: number }> extends Iterable<T> {
+  /** Immutable job metadata available even after disposal. */
+  summary(): S;
+  readonly status: 'ready' | 'completed' | 'cancelled' | 'failed';
+  readonly delivered: number;
+  /** Returns null at completion. Throws if the session was cancelled or failed. */
+  nextSheet(): T | null;
+  cancel(): void;
+  dispose(): void;
+}
 export interface JobPlan {
   packing: IndexedSolution2D;
   sheets: SheetPlan[];
   total_seconds: number;
   candidates_scored: number;
+  rejections?: SheetRejection[];
 }
 export function planRoute(machine: Machine, operations: Operation[], profile?: MotionProfile | null): Route;
+/** Select a layout once, then pull one routed sheet per request. */
+export function startCnc(problem: TwoDProblem, machine: Machine, templates: Operation[][],
+  options?: TwoDOptions | null, limits?: CandidateOptions2D | null, profile?: MotionProfile | null,
+  config?: CncOptions | null): SheetStream<PlannedSheet, CncSummary>;
 export function solveCnc(problem: TwoDProblem, machine: Machine, templates: Operation[][],
-  options?: TwoDOptions | null, limits?: CandidateOptions2D | null, profile?: MotionProfile | null): JobPlan;
+  options?: TwoDOptions | null, limits?: CandidateOptions2D | null, profile?: MotionProfile | null,
+  config?: CncOptions | null): JobPlan;
 /** Fastest candidate at each sheet count, fewest first. Only explicit material ceilings apply. */
 export function solveCncBySheetCount(problem: TwoDProblem, machine: Machine, templates: Operation[][],
-  options?: TwoDOptions | null, limits?: CandidateOptions2D | null, profile?: MotionProfile | null): JobPlan[];
+  options?: TwoDOptions | null, limits?: CandidateOptions2D | null, profile?: MotionProfile | null,
+  config?: CncOptions | null): JobPlan[];
 export function solveSaw(problem: TwoDProblem, saw?: SawPlanOptions2D | null,
   options?: TwoDOptions | null, limits?: CandidateOptions2D | null): EvaluatedSawLayout2D;
 
@@ -275,6 +322,43 @@ export function planContours(machine: Machine, contours: Contour[], profile?: Mo
 export interface NestedSheet { plan: ContourPlan; placement_indices: number[] }
 export function planIrregular(problem: IrregularProblem, solution: IrregularSolution, machine: Machine,
   tools: number[][], scale?: number, profile?: MotionProfile | null): NestedSheet[];
+
+/** Validate the complete nest up front, then pull one sheet of toolpaths at a time. */
+export function startIrregular(problem: IrregularProblem, solution: IrregularSolution, machine: Machine,
+  tools: number[][], scale?: number, profile?: MotionProfile | null): SheetStream<NestedSheet>;
+
+export interface PrecisionOptions {
+  source_unit?: 'mm' | 'inch';
+  output_unit?: 'mm' | 'inch';
+  /** Machine home in source coordinates. */
+  origin?: [number, number];
+  y_down?: boolean;
+  /** Positive grid step in output units. Rounding requires linearize. */
+  resolution?: number | null;
+  /** Combined rounding and chord error, in output units. */
+  max_deviation?: number;
+  linearize?: boolean;
+  /** Fractional minima in output units, one per machine tool. Cannot lower Tool.clearance. */
+  tool_clearances?: number[] | null;
+}
+export interface PrecisionPath {
+  placement_index: number;
+  component_index: number;
+  hole_index: number | null;
+  start: Point2D;
+  segments: CurveSegment2D[];
+  source_segments: number[];
+  tool: number;
+  after: number[];
+  distance: number;
+}
+export interface PrecisionSheet { paths: PrecisionPath[]; route: Route }
+/** Preserve analytic arcs and signed points. Supply machine settings in output units. */
+export function planIrregularPrecise(problem: IrregularProblem, solution: IrregularSolution, machine: Machine,
+  tools: number[][], precision?: PrecisionOptions | null, profile?: MotionProfile | null): PrecisionSheet[];
+/** Validate the complete nest up front, then pull one sheet of CAD paths at a time. */
+export function startIrregularPrecise(problem: IrregularProblem, solution: IrregularSolution, machine: Machine,
+  tools: number[][], precision?: PrecisionOptions | null, profile?: MotionProfile | null): SheetStream<PrecisionSheet>;
 
 export interface WorkshopOptions {
   saw?: SawPlanOptions2D;

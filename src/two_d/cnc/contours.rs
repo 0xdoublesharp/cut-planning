@@ -48,13 +48,17 @@ pub(super) fn check_budget(
     vertices: impl FnOnce() -> usize,
     reason: &'static str,
 ) -> Result<(), CncError> {
-    if paths > 512 || vertices() > 65536 {
+    if paths > super::MAX_OPERATIONS || vertices() > 4_000_000 {
         return Err(CncError::InvalidParameter(reason));
     }
     Ok(())
 }
 
-fn choices(c: &Contour) -> Vec<Operation> {
+// Bound the Cartesian product before allocating it. Retain every approved
+// tool, sampling fewer entries only on sheets with many resolved paths.
+const MAX_CHOICES: usize = 8 * MAX_OPERATIONS;
+
+fn choices(c: &Contour, path_count: usize) -> Vec<Operation> {
     let n = c.points.len();
     let mut length = c.points.windows(2).map(|p| distance(p[0], p[1])).sum::<f64>();
     if c.closed {
@@ -70,7 +74,8 @@ fn choices(c: &Contour) -> Vec<Operation> {
     } else {
         1
     };
-    let mut result = Vec::new();
+    let entries = entries.min(MAX_CHOICES / path_count / c.tools.len());
+    let mut result = Vec::with_capacity(entries * c.tools.len());
     for &tool in &c.tools {
         for i in 0..entries {
             let (start, end) = if c.closed {
@@ -89,12 +94,18 @@ fn choices(c: &Contour) -> Vec<Operation> {
 
 // Shortest path through one layer of approved choices per operation, for a
 // fixed topological order. Include feed time because the tool may change.
-fn select(t: &Timing, options: &[Vec<Operation>], order: &[usize], ops: &mut [Operation]) {
+pub(super) fn select(
+    t: &Timing,
+    options: &[Vec<Operation>],
+    order: &[usize],
+    ops: &mut [Operation],
+) {
     let mut parents = Vec::with_capacity(order.len());
-    let mut costs: Vec<f64> = Vec::new();
+    let mut costs: Vec<f64> = Vec::with_capacity(64);
+    let mut next = Vec::with_capacity(64);
     for (k, &id) in order.iter().enumerate() {
-        let mut next = Vec::new();
-        let mut from = Vec::new();
+        next.clear();
+        let mut from = Vec::with_capacity(options[id].len());
         for op in &options[id] {
             let (prev, cost) = if k == 0 {
                 (0, route::transition(t, None, op))
@@ -107,9 +118,10 @@ fn select(t: &Timing, options: &[Vec<Operation>], order: &[usize], ops: &mut [Op
                     .expect("nonempty choices")
             };
             next.push(cost + op.distance / t.machine.tools[op.tool].feed_per_minute * 60.);
-            from.push(prev);
+            // At most eight approved tools times eight sampled entries.
+            from.push(prev as u8);
         }
-        costs = next;
+        std::mem::swap(&mut costs, &mut next);
         parents.push(from);
     }
     let Some((mut choice, _)) = costs.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)) else {
@@ -118,18 +130,19 @@ fn select(t: &Timing, options: &[Vec<Operation>], order: &[usize], ops: &mut [Op
     for (k, &id) in order.iter().enumerate().rev() {
         let after = std::mem::take(&mut ops[id].after);
         ops[id] = Operation { after, ..options[id][choice].clone() };
-        choice = parents[k][choice];
+        choice = usize::from(parents[k][choice]);
     }
 }
 
 /// Optimize travel, entry points and tool assignments on an already cleared sheet.
 /// Use up to eight distributed start vertices and eight tools per contour.
+/// The planner reduces entry samples to fit two million choices per sheet.
 /// Alternate exact fixed-order tool selection with bounded reordering. A
 /// merge requires an explicit common ID and identical approved tooling.
 ///
 /// # Errors
 /// Rejects cyclic prerequisites, inconsistent shared cuts, invalid paths,
-/// invalid calibration, more than 512 inputs or 65,536 total vertices.
+/// invalid calibration, more than 250,000 inputs or 4,000,000 total vertices.
 pub fn plan_contours(
     machine: &Machine,
     contours: &[Contour],
@@ -141,6 +154,7 @@ pub fn plan_contours(
         || contours.iter().map(|c| c.points.len()).sum(),
         "contour budget",
     )?;
+    check_dependencies(contours.iter().map(|c| c.after.len()).sum())?;
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut index = Vec::new();
     let mut common = BTreeMap::new();
@@ -186,7 +200,7 @@ pub fn plan_contours(
         index.push(groups.len());
         groups.push(vec![i]);
     }
-    let options: Vec<_> = groups.iter().map(|g| choices(&contours[g[0]])).collect();
+    let options: Vec<_> = groups.iter().map(|g| choices(&contours[g[0]], groups.len())).collect();
     let mut ops: Vec<_> = groups
         .iter()
         .enumerate()
@@ -233,4 +247,20 @@ pub fn plan_contours(
         })
         .collect();
     Ok(ContourPlan { paths, route: best, saved_distance })
+}
+
+#[test]
+fn dense_octagons_retain_all_tools_with_bounded_entry_sampling() {
+    let c = Contour {
+        points: vec![[1, 0], [2, 0], [3, 1], [3, 2], [2, 3], [1, 3], [0, 2], [0, 1]],
+        closed: true,
+        tools: (0..8).collect(),
+        ..Default::default()
+    };
+    assert_eq!(choices(&c, 1).len(), 64);
+    for paths in [31_251, 50_000, 100_000, MAX_OPERATIONS] {
+        let options = choices(&c, paths);
+        assert!(options.len() * paths <= MAX_CHOICES);
+        assert!(c.tools.iter().all(|&tool| options.iter().any(|o| o.tool == tool)));
+    }
 }

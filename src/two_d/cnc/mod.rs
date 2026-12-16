@@ -5,6 +5,12 @@
 //! No controller code, stock holding or cutter compensation is inferred.
 
 mod contours;
+mod jobs;
+pub use jobs::*;
+#[cfg(feature = "irregular")]
+mod precision;
+#[cfg(feature = "irregular")]
+pub use precision::*;
 mod route;
 pub use contours::*;
 mod timing;
@@ -97,7 +103,7 @@ pub struct JobPlan {
     pub packing: IndexedSolution2D,
     /// Per-sheet operations in layout order.
     pub sheets: Vec<SheetPlan>,
-    /// Sum of sheet durations. Sheet loading is excluded.
+    /// Sum of sheet durations including any configured load time.
     pub total_seconds: f64,
     /// Number of distinct material-feasible layouts scored.
     pub candidates_scored: usize,
@@ -124,6 +130,20 @@ pub enum CncError {
     /// No complete layout satisfied the material limits within the search budget.
     #[error("no complete layout found within the material and search limits")]
     NoLayout,
+    /// Every material-feasible candidate exceeded a sheet budget.
+    #[error("all CNC candidates exceeded sheet capacity: {0:?}")]
+    SheetCapacity(Vec<SheetRejection>),
+    /// Collecting all results would exceed the configured output budget.
+    #[error(
+        "CNC output exceeds collector budget ({0} operations, {1} prerequisites). Use start_cnc or increase the output budget"
+    )]
+    OutputBudget(u64, u64),
+    /// A caller cancelled the session.
+    #[error("CNC session cancelled")]
+    Cancelled,
+    /// Geometry cannot be represented within the requested precision.
+    #[error("invalid CNC geometry: {0}")]
+    Geometry(String),
     /// Source validation or solver failure.
     #[error(transparent)]
     Packing(#[from] crate::BinPackingError),
@@ -150,10 +170,23 @@ fn distance(a: [u32; 2], b: [u32; 2]) -> f64 {
     f64::from(a[0].abs_diff(b[0])).hypot(f64::from(a[1].abs_diff(b[1])))
 }
 
-fn validate_operations(machine: &Machine, ops: &[Operation]) -> Result<(), CncError> {
-    if ops.len() > 512 {
-        return Err(CncError::InvalidParameter("maximum 512 operations"));
+const MAX_OPERATIONS: usize = 250_000;
+const MAX_DEPENDENCIES: usize = 4_000_000;
+
+// The same sheet budget applies to explicit prerequisites and edges
+// discovered while resolving parts nested in pockets.
+fn check_dependencies(count: usize) -> Result<(), CncError> {
+    if count > MAX_DEPENDENCIES {
+        return Err(CncError::InvalidParameter("sheet dependency budget"));
     }
+    Ok(())
+}
+
+fn validate_operations(machine: &Machine, ops: &[Operation]) -> Result<(), CncError> {
+    if ops.len() > MAX_OPERATIONS {
+        return Err(CncError::InvalidParameter("maximum 250000 operations per sheet"));
+    }
+    check_dependencies(ops.iter().map(|op| op.after.len()).sum())?;
     for (index, op) in ops.iter().enumerate() {
         let bad = |reason| CncError::InvalidOperation { index, reason };
         if op.tool >= machine.tools.len() {
@@ -172,11 +205,12 @@ fn validate_operations(machine: &Machine, ops: &[Operation]) -> Result<(), CncEr
 /// Minimize travel and tool-change time for paths on one sheet.
 /// Through 14 operations the search is exact under this timing model.
 /// Up to 20 operations can also be exact when prerequisites reduce the
-/// state count. Otherwise improve two greedy routes with legal block moves.
+/// state count. Through 512 operations, refine greedy routes with legal
+/// block moves. Larger sheets compare two spatially indexed greedy routes.
 ///
 /// # Errors
 /// Rejects invalid timing, geometry, tool references, dependency cycles
-/// and jobs above 512 operations.
+/// and jobs above 250,000 operations or 4,000,000 prerequisites.
 pub fn plan_route(machine: &Machine, ops: &[Operation]) -> Result<Route, CncError> {
     plan_profiled_route(machine, ops, MotionProfile::default())
 }
@@ -184,44 +218,6 @@ pub fn plan_route(machine: &Machine, ops: &[Operation]) -> Result<Route, CncErro
 fn transform(part: &Placement2D, [x, y]: [u32; 2]) -> [u32; 2] {
     let (x, y) = if part.rotated { (part.width - y, x) } else { (x, y) };
     [part.x.saturating_add(x), part.y.saturating_add(y)]
-}
-
-fn schedule_layout(
-    machine: &Machine,
-    templates: &[Vec<Operation>],
-    packing: IndexedSolution2D,
-    mut profile: Option<MotionProfile>,
-) -> Result<JobPlan, CncError> {
-    let mut sheets = Vec::new();
-    let mut total_seconds = 0.;
-    for (layout, demands) in packing.solution.layouts.iter().zip(&packing.demand_indices) {
-        let mut operations = Vec::new();
-        let mut placement_indices = Vec::new();
-        for (index, (part, &row)) in layout.placements.iter().zip(demands).enumerate() {
-            let base = operations.len();
-            for op in &templates[row] {
-                operations.push(Operation {
-                    start: transform(part, op.start),
-                    end: transform(part, op.end),
-                    after: op.after.iter().map(|i| base + i).collect(),
-                    tool: op.tool,
-                    distance: op.distance,
-                });
-                placement_indices.push(index);
-            }
-        }
-        let route =
-            route::schedule(&Timing::new(machine, profile.unwrap_or_default())?, &operations)?;
-        if let Some(p) = &mut profile {
-            p.mounted_tool = route.order.last().map(|&i| operations[i].tool).or(p.mounted_tool);
-        }
-        total_seconds += route.total_seconds;
-        sheets.push(SheetPlan { operations, placement_indices, route });
-    }
-    if !total_seconds.is_finite() {
-        return Err(CncError::InvalidParameter("total time overflow"));
-    }
-    Ok(JobPlan { packing, sheets, total_seconds, candidates_scored: 1 })
 }
 
 /// Rank complete layouts by estimated time, then by ordinary packing quality.
@@ -232,8 +228,8 @@ fn schedule_layout(
 /// material limits. Stock kerf is always a minimum gap.
 ///
 /// # Errors
-/// Rejects invalid paths or source rows, edge overhang, more than 512 total
-/// operations, or a search that yields no complete layout within the limits.
+/// Rejects invalid paths, edge overhang, no schedulable layout or output
+/// above the default [CncOptions] collection budgets. For large jobs see [start_cnc].
 pub fn solve_cnc(
     problem: TwoDProblem,
     options: TwoDOptions,
@@ -257,9 +253,16 @@ pub fn solve_cnc_profiled(
     templates: &[Vec<Operation>],
     profile: Option<MotionProfile>,
 ) -> Result<JobPlan, CncError> {
-    rank_layouts(problem, options, limits, machine, templates, profile, Selection::Overall)?
-        .pop()
-        .ok_or(CncError::NoLayout)
+    solve_cnc_with_options(
+        problem,
+        options,
+        limits,
+        machine,
+        templates,
+        profile,
+        CncOptions::default(),
+    )
+    .map(|ranked| ranked.plan)
 }
 
 /// Return the fastest scheduled candidate at each sheet count, fewest first.
@@ -276,67 +279,16 @@ pub fn solve_cnc_by_sheet_count(
     templates: &[Vec<Operation>],
     profile: Option<MotionProfile>,
 ) -> Result<Vec<JobPlan>, CncError> {
-    rank_layouts(problem, options, limits, machine, templates, profile, Selection::BySheetCount)
-}
-
-fn rank_layouts(
-    problem: TwoDProblem,
-    options: TwoDOptions,
-    limits: &CandidateOptions2D,
-    machine: &Machine,
-    templates: &[Vec<Operation>],
-    profile: Option<MotionProfile>,
-    selection: Selection,
-) -> Result<Vec<JobPlan>, CncError> {
-    Timing::new(machine, profile.unwrap_or_default())?;
-    if templates.len() != problem.demands.len() {
-        return Err(CncError::InvalidParameter("one template per demand"));
-    }
-    let mut count = 0usize;
-    let mut gaps = Vec::with_capacity(templates.len());
-    for (demand, ops) in problem.demands.iter().zip(templates) {
-        count = count.saturating_add(demand.quantity.saturating_mul(ops.len()));
-        if ops.is_empty() || count > 512 {
-            return Err(CncError::InvalidParameter(
-                "expected 1 to 512 total operations and nonempty templates",
-            ));
-        }
-        validate_operations(machine, ops)?;
-        let mut clearance = 0;
-        for (index, op) in ops.iter().enumerate() {
-            if [op.start, op.end].iter().any(|p| p[0] > demand.width || p[1] > demand.height) {
-                return Err(CncError::InvalidOperation {
-                    index,
-                    reason: "endpoint outside source part",
-                });
-            }
-            clearance = clearance.max(machine.tools[op.tool].clearance);
-        }
-        gaps.push(Clearance2D::uniform(clearance));
-    }
-    if problem.sheets.iter().any(|s| s.edge_kerf_relief) {
-        return Err(CncError::InvalidParameter("CNC requires physical stock bounds"));
-    }
-    let candidates =
-        solve_2d_clearance_candidates(&problem, options, &selection.limits(limits), &gaps)?;
-    let scored = candidates.len();
-    if scored == 0 {
-        return Err(CncError::NoLayout);
-    }
-    let mut best = std::collections::BTreeMap::<usize, JobPlan>::new();
-    for candidate in candidates {
-        let mut plan = schedule_layout(machine, templates, candidate, profile)?;
-        plan.candidates_scored = scored;
-        let key = selection.group(plan.packing.solution.sheet_count);
-        if best.get(&key).is_none_or(|b| {
-            plan.total_seconds < b.total_seconds
-                || (plan.total_seconds == b.total_seconds
-                    && plan.packing.solution.is_better_than(&b.packing.solution))
-        }) {
-            best.insert(key, plan);
-        }
-    }
-    Ok(best.into_values().collect())
+    solve_cnc_by_sheet_count_with_options(
+        problem,
+        options,
+        limits,
+        machine,
+        templates,
+        profile,
+        CncOptions::default(),
+    )
+    .map(|plans| plans.into_iter().map(|ranked| ranked.plan).collect())
 }
 
 #[cfg(feature = "irregular")]

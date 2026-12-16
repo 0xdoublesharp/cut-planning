@@ -31,7 +31,7 @@ cutting time before you buy the plywood.
 
 | Runtime | Install |
 | --- | --- |
-| Rust 1.99+ | `cargo add cut-planning@0.1` |
+| Rust 1.99+ | `cargo add cut-planning@0.2` |
 | Node.js 18+ | `npm install @0xdoublesharp/cut-planning` |
 | Browser, worker, or Node.js 18+ | `npm install @0xdoublesharp/cut-planning-wasm` |
 
@@ -80,11 +80,71 @@ After accepting a plan, save `available` and `next_id` together for the next job
 For prepared CNC paths, `planRoute` looks for the fastest order
 while respecting prerequisites. It uses exact search through 14 operations
 and can handle up to 20 exactly when dependencies narrow the choices.
-Larger jobs start with greedy routes and try moving groups of operations.
+Through 512 operations, the planner also tries moving groups of operations
+on heuristic routes. Larger sheets compare two spatial searches, one favoring
+the mounted tool. Each sheet accepts up to 250,000 operations and 4 million
+prerequisite references. Contour input allows 4 million vertices per sheet.
+For dense contours the planner samples fewer entry points to keep at most
+2 million entry and tool combinations. Every approved tool remains eligible.
 A true `exact_order` confirms a minimum time under the machine profile.
 
 For nested parts, pass a complete polygon layout on a scaled grid to
 `planIrregular` with the permitted tools for each part.
+
+### Stream a large order
+
+`startCnc` scores eligible layouts and returns one complete sheet at a time.
+It skips candidates that exceed a sheet budget. Use `summary().rejections`
+to inspect the affected sheet and resource. The material ceilings still
+apply. A job with no eligible layout fails before delivery.
+
+```js
+const { startCnc } = require('@0xdoublesharp/cut-planning');
+const problem = {
+  sheets: [{ name: 'Birch', width: 600, height: 300, quantity: 50 }],
+  demands: [{ name: 'Panel', width: 300, height: 300, quantity: 100, can_rotate: false }]
+};
+const machine = {
+  tools: [{ feed_per_minute: 1200, clearance: 0 }],
+  rapid_per_minute: 6000, change_seconds: 0, engage_seconds: 1
+};
+const templates = [[{ tool: 0, start: [20, 20], end: [80, 20], distance: 60 }]];
+const stream = startCnc(problem, machine, templates);
+for (const { sheet_index, layout, copy_indices, plan } of stream) {
+  console.log(sheet_index, layout.sheet_name, copy_indices.length, plan.route.total_seconds);
+}
+```
+
+Each template belongs to a demand row. Consecutive identical sheets share a
+placement pattern. Copy identifiers remain distinct. A motion profile carries
+the mounted tool between sheets. Breaking out of the loop releases pending
+work. For manual delivery call `nextSheet()` and use `dispose()` to stop early.
+
+The rectangular collectors default to 4 million operations and 16 million
+prerequisite references across the returned plans on native platforms.
+WebAssembly defaults to 1 million operations and 4 million references to
+leave room for JSON conversion. Adjust these with
+`max_output_operations` and `max_output_prerequisites` in the final options
+argument. Streaming bypasses these retention budgets. Both modes use an
+8 MiB route cache by default. Set `cache_bytes` to zero to disable it.
+
+### Route CAD geometry
+
+Use `startIrregularPrecise` with a validated nest to keep signed coordinates,
+lines, arcs and circles. `planIrregularPrecise` collects the entire result.
+Supply the machine's rates, acceleration and clearances in output units.
+`origin` locates machine home in source units. `y_down` flips the vertical
+axis and arc direction. Both `source_unit` and `output_unit` accept `mm`
+or `inch` and default to `mm`. For fractional gaps, supply `tool_clearances`
+in machine tool order. For example, `[0.125]` requires an eighth of an inch
+for a single tool in inch mode. Each minimum can only increase the tool's
+integer clearance.
+
+For line-only output, set `linearize` and a positive `max_deviation`.
+An optional `resolution` shares this error budget with chord approximation.
+The planner rejects collapsed features and layouts where it cannot verify
+the required clearances. Each path identifies the source placement,
+component, hole and original segments.
 
 ## Pick a workflow
 
@@ -143,10 +203,10 @@ These checks do not establish that every schedule is optimal.
 
 ### Test coverage
 
-[![Rust lines 99.81%, branches 99.36%](https://img.shields.io/badge/Rust_0.1.0-99.81%25_lines_%C2%B7_99.36%25_branches-brightgreen)](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml)
+[![Rust lines 99.68%, branches 99.04%](https://img.shields.io/badge/Rust_0.2.0-99.68%25_lines_%C2%B7_99.04%25_branches-brightgreen)](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml)
 
-The 0.1.0 snapshot on macOS ARM64 covered 2,622 of 2,627 production Rust
-lines and 775 of 780 branches. [CI](.github/workflows/coverage.yml) checks both against a
+The 0.2.0 snapshot on macOS ARM64 covered 3,744 of 3,756 production Rust
+lines and 1,036 of 1,046 branches. [CI](.github/workflows/coverage.yml) checks both against a
 99% minimum with all features enabled. The [measurement](scripts/check-coverage.sh)
 excludes test code. JavaScript, WebAssembly, and browser checks run separately.
 

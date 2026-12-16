@@ -1,13 +1,13 @@
 // Shared implementation for the Node addon, Node WASM and browser WASM.
-function createPlanner(planJson) {
-  function call(payload) {
+function createPlanner(planJson, SheetCursor) {
+  function encode(payload) {
     const depths = new WeakMap();
     const input = JSON.stringify(payload, function (key, value) {
       const depth = (depths.get(this) ?? -1) + 1;
       if (depth > 128) throw new RangeError('input exceeds the supported JSON nesting depth');
       if (typeof value === 'number') {
         if (!Number.isFinite(value)) throw new RangeError('all numeric fields must be finite');
-        if (['seed', 'max_waste_area'].includes(key) && !Number.isSafeInteger(value)) {
+        if (['seed', 'max_waste_area', 'cache_bytes', 'max_output_operations', 'max_output_prerequisites'].includes(key) && !Number.isSafeInteger(value)) {
           throw new RangeError(key + ' must be a safe integer');
         }
       } else if (value && typeof value === 'object') {
@@ -18,7 +18,61 @@ function createPlanner(planJson) {
       }
       return value;
     });
-    return JSON.parse(planJson(input));
+    return input;
+  }
+
+  function call(payload) {
+    return JSON.parse(planJson(encode(payload)));
+  }
+
+  // Capture only the cursor and compact metadata, never the original job or prior sheets.
+  function stream(cursor) {
+    let status = 'ready';
+    let delivered = 0;
+    let metadata, count;
+    function finish(reason) {
+      if (!cursor) return;
+      status = reason;
+      const owner = cursor;
+      cursor = null;
+      if (owner.free) owner.free(); // wasm-bindgen
+      else owner.close(); // Node-API
+    }
+    try {
+      metadata = cursor.summary();
+      count = JSON.parse(metadata).sheet_count;
+      if (count === 0) finish('completed');
+    } catch (error) {
+      finish('failed');
+      throw error;
+    }
+    function nextSheet() {
+      if (status === 'completed') return null;
+      if (!cursor) throw new Error('Sheet stream ' + status);
+      try {
+        const sheet = JSON.parse(cursor.pull());
+        if (sheet === null) throw new Error('Sheet stream ended before the expected sheet count');
+        if (++delivered === count) finish('completed');
+        return sheet;
+      } catch (error) {
+        finish('failed');
+        throw error;
+      }
+    }
+    const cancel = () => finish('cancelled');
+    return {
+      summary: () => JSON.parse(metadata),
+      get status() { return status; },
+      get delivered() { return delivered; },
+      nextSheet, cancel, dispose: cancel,
+      *[Symbol.iterator]() {
+        try {
+          while (status !== 'completed') yield nextSheet();
+        } finally {
+          cancel();
+        }
+      },
+    };
   }
 
   function plan1dCuts(problem, solution, options) {
@@ -54,17 +108,35 @@ function createPlanner(planJson) {
   function planIrregular(problem, solution, machine, tools, scale = 1, profile) {
     return call({ nested: {problem, solution, machine, tools, scale, profile: profile ?? {}} });
   }
+  function startIrregular(problem, solution, machine, tools, scale = 1, profile) {
+    return stream(new SheetCursor(encode({ nested: {problem, solution, machine, tools, scale, profile: profile ?? {}} })));
+  }
+  function preciseJob(problem, solution, machine, tools, precision, profile) {
+    return { precise: {problem, solution, machine, tools, precision: precision ?? {}, profile: profile ?? {}} };
+  }
+  function planIrregularPrecise(...args) {
+    return call(preciseJob(...args));
+  }
+  function startIrregularPrecise(...args) {
+    return stream(new SheetCursor(encode(preciseJob(...args))));
+  }
   function planRoute(machine, operations, profile) {
     return call({ route: { machine, operations, profile: profile ?? {} } });
   }
-  function solveCnc(problem, machine, templates, options, limits, profile) {
-    return call({ cnc: { problem, machine, templates, profile, options: options ?? {}, limits: limits ?? {} } });
+  function cncJob(problem, machine, templates, options, limits, profile, config) {
+    return { problem, machine, templates, profile, options: options ?? {}, limits: limits ?? {}, config: config ?? {} };
   }
-  function solveCncBySheetCount(problem, machine, templates, options, limits, profile) {
-    return call({ cnc: { problem, machine, templates, profile, options: options ?? {}, limits: limits ?? {}, by_sheet_count: true } });
+  function startCnc(...args) {
+    return stream(new SheetCursor(encode({cnc: cncJob(...args)})));
+  }
+  function solveCnc(...args) {
+    return call({cnc: cncJob(...args)});
+  }
+  function solveCncBySheetCount(...args) {
+    return call({cnc: {...cncJob(...args), by_sheet_count: true}});
   }
   return {
-    solveWorkshopBySheetCount, solveCncBySheetCount,
+    solveWorkshopBySheetCount, solveCncBySheetCount, startCnc, startIrregular, planIrregularPrecise, startIrregularPrecise,
     solveWorkshop, renderSawGuide: typeof makeSawGuide === 'function' ? makeSawGuide : undefined, solveWithInventory, solveSpaced, planContours, planIrregular,
     plan1dCuts, plan2dCuts, plan2dSawCuts, evaluateSawLayouts, solveSaw, planRoute, solveCnc,
     plan1d_cuts: plan1dCuts, plan2d_cuts: plan2dCuts,

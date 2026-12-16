@@ -15,6 +15,10 @@ pub struct MotionProfile {
 pub(super) struct Timing<'a> {
     pub machine: &'a Machine,
     pub profile: MotionProfile,
+    // Irregular contours can index signed coordinates by their sorted rank.
+    // Integer operation callers always use their original physical grid.
+    #[cfg(feature = "irregular")]
+    pub axes: Option<&'a [Vec<f64>; 2]>,
 }
 
 impl<'a> Timing<'a> {
@@ -27,7 +31,28 @@ impl<'a> Timing<'a> {
         {
             return Err(CncError::InvalidParameter("motion profile"));
         }
-        Ok(Self { machine, profile })
+        Ok(Self {
+            machine,
+            profile,
+            #[cfg(feature = "irregular")]
+            axes: None,
+        })
+    }
+    pub fn home(&self) -> [u32; 2] {
+        #[cfg(feature = "irregular")]
+        if let Some(axes) = self.axes {
+            return std::array::from_fn(|i| axes[i].partition_point(|&v| v < 0.) as u32);
+        }
+        [0, 0]
+    }
+    pub fn travel(&self, from: Option<&Operation>, to: &Operation) -> f64 {
+        let a = from.map_or_else(|| self.home(), |op| op.end);
+        #[cfg(feature = "irregular")]
+        if let Some(axes) = self.axes {
+            let delta = |i: usize| axes[i][a[i] as usize] - axes[i][to.start[i] as usize];
+            return delta(0).hypot(delta(1));
+        }
+        distance(a, to.start)
     }
     pub fn changed(&self, prev: Option<&Operation>, op: &Operation) -> bool {
         prev.map(|p| p.tool).or(self.profile.mounted_tool).is_some_and(|t| t != op.tool)

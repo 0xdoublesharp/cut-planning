@@ -7,7 +7,10 @@ use super::two_d_input::CutSolutionInput;
 #[cfg(feature = "optimize")]
 use cut_planning::two_d::{
     CandidateOptions2D, TwoDOptions, TwoDProblem,
-    cnc::{solve_cnc_by_sheet_count, solve_cnc_profiled},
+    cnc::{
+        CncOptions, CncSession, solve_cnc_by_sheet_count_with_options, solve_cnc_with_options,
+        start_cnc,
+    },
     reuse::{InventoryOrder, solve_with_inventory},
     saw_plan::{
         SawTiming, WorkshopOptions, solve_saw, solve_workshop, solve_workshop_by_sheet_count,
@@ -23,7 +26,10 @@ use cut_planning::two_d::{
 #[cfg(feature = "irregular")]
 use cut_planning::{
     irregular::{IrregularProblem, IrregularSolution},
-    two_d::cnc::plan_irregular,
+    two_d::cnc::{
+        IrregularSession, PrecisionOptions, PrecisionSession, plan_irregular,
+        plan_irregular_precise, start_irregular, start_irregular_precise,
+    },
 };
 use serde::Deserialize;
 use serde_json::to_string;
@@ -63,6 +69,15 @@ enum Request {
         scale: u32,
         profile: MotionProfile,
     },
+    #[cfg(feature = "irregular")]
+    Precise {
+        problem: IrregularProblem,
+        solution: IrregularSolution,
+        machine: Machine,
+        tools: Vec<Vec<usize>>,
+        precision: PrecisionOptions,
+        profile: MotionProfile,
+    },
     #[cfg(feature = "two-d")]
     Route {
         #[serde(default)]
@@ -81,6 +96,8 @@ enum Request {
     Cnc {
         #[serde(default)]
         by_sheet_count: bool,
+        #[serde(default)]
+        config: CncOptions,
         profile: Option<MotionProfile>,
         problem: TwoDProblem,
         options: TwoDOptions,
@@ -128,6 +145,10 @@ pub(super) fn dispatch(input: &str) -> Result<String, Box<dyn std::error::Error>
         Request::Nested { problem, solution, machine, tools, scale, profile } => {
             to_string(&plan_irregular(&problem, &solution, &machine, &tools, scale, profile)?)?
         }
+        #[cfg(feature = "irregular")]
+        Request::Precise { problem, solution, machine, tools, precision, profile } => to_string(
+            &plan_irregular_precise(&problem, &solution, &machine, &tools, precision, profile)?,
+        )?,
         #[cfg(feature = "two-d")]
         Request::Route { machine, operations, profile } => {
             to_string(&plan_profiled_route(&machine, &operations, profile)?)?
@@ -144,9 +165,10 @@ pub(super) fn dispatch(input: &str) -> Result<String, Box<dyn std::error::Error>
             machine,
             templates,
             profile,
+            config,
             by_sheet_count: true,
-        } => to_string(&solve_cnc_by_sheet_count(
-            problem, options, &limits, &machine, &templates, profile,
+        } => to_string(&solve_cnc_by_sheet_count_with_options(
+            problem, options, &limits, &machine, &templates, profile, config,
         )?)?,
         #[cfg(feature = "optimize")]
         Request::Cnc {
@@ -156,9 +178,76 @@ pub(super) fn dispatch(input: &str) -> Result<String, Box<dyn std::error::Error>
             machine,
             templates,
             profile,
+            config,
             by_sheet_count: false,
-        } => to_string(&solve_cnc_profiled(
-            problem, options, &limits, &machine, &templates, profile,
+        } => to_string(&solve_cnc_with_options(
+            problem, options, &limits, &machine, &templates, profile, config,
         )?)?,
     })
+}
+
+/// A cursor owns exactly one planner. No ambient IDs or cross-worker lookup.
+#[cfg(any(feature = "optimize", feature = "irregular"))]
+pub(super) enum Session {
+    #[cfg(feature = "optimize")]
+    Cnc(Box<CncSession>),
+    #[cfg(feature = "irregular")]
+    Nested(Box<IrregularSession>),
+    #[cfg(feature = "irregular")]
+    Precise(Box<PrecisionSession>),
+}
+
+#[cfg(any(feature = "optimize", feature = "irregular"))]
+impl Session {
+    pub(super) fn open(input: &str) -> Result<(Self, String), Box<dyn std::error::Error>> {
+        match serde_json::from_str(input)? {
+            #[cfg(feature = "optimize")]
+            Request::Cnc {
+                problem,
+                options,
+                limits,
+                machine,
+                templates,
+                profile,
+                config,
+                by_sheet_count: false,
+            } => {
+                let session =
+                    start_cnc(problem, options, &limits, machine, templates, profile, config)?;
+                let summary = to_string(session.summary())?;
+                Ok((Self::Cnc(Box::new(session)), summary))
+            }
+            #[cfg(feature = "irregular")]
+            Request::Nested { problem, solution, machine, tools, scale, profile } => {
+                let sheet_count = solution.layouts.len();
+                let session = start_irregular(problem, solution, machine, tools, scale, profile)?;
+                Ok((
+                    Self::Nested(Box::new(session)),
+                    serde_json::json!({ "sheet_count": sheet_count }).to_string(),
+                ))
+            }
+            #[cfg(feature = "irregular")]
+            Request::Precise { problem, solution, machine, tools, precision, profile } => {
+                let sheet_count = solution.layouts.len();
+                let session =
+                    start_irregular_precise(problem, solution, machine, tools, precision, profile)?;
+                Ok((
+                    Self::Precise(Box::new(session)),
+                    serde_json::json!({ "sheet_count": sheet_count }).to_string(),
+                ))
+            }
+            _ => Err("expected a single CNC job or irregular nest".into()),
+        }
+    }
+
+    pub(super) fn pull(&mut self) -> Result<String, Box<dyn std::error::Error>> {
+        Ok(match self {
+            #[cfg(feature = "optimize")]
+            Self::Cnc(session) => to_string(&session.next_sheet()?)?,
+            #[cfg(feature = "irregular")]
+            Self::Nested(session) => to_string(&session.next_sheet()?)?,
+            #[cfg(feature = "irregular")]
+            Self::Precise(session) => to_string(&session.next_sheet()?)?,
+        })
+    }
 }

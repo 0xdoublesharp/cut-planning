@@ -19,7 +19,7 @@ layouts using the same Rust types.
 ## Schedule three cuts for four panels
 
 ```sh
-cargo add cut-planning@0.1
+cargo add cut-planning@0.2
 ```
 
 ```rust
@@ -71,11 +71,39 @@ After accepting a plan, save `available` and `next_id` together for the next job
 For prepared CNC paths, `two_d::cnc::plan_route` looks for the fastest order
 while respecting prerequisites. It uses exact search through 14 operations
 and can handle up to 20 exactly when dependencies narrow the choices.
-Larger jobs start with greedy routes and try moving groups of operations.
+Through 512 operations, the planner also tries moving groups of operations
+on heuristic routes. Larger sheets compare two spatial searches, one favoring
+the mounted tool. Each sheet accepts up to 250,000 operations and 4 million
+prerequisite references. Contour input allows 4 million vertices per sheet.
+For dense contours the planner samples fewer entry points to keep at most
+2 million entry and tool combinations. Every approved tool remains eligible.
 A true `exact_order` confirms a minimum time under the machine profile.
 
 For nested parts, pass a complete polygon layout on a scaled grid to
 `two_d::cnc::plan_irregular` with the permitted tools for each part.
+
+For large rectangular orders, call `two_d::cnc::start_cnc` and consume
+`next_sheet()?` until it returns `None`. The session scores layouts before
+delivery. Its summary includes predicted machine time, operation count and
+sheet budget rejections. Call `cancel()` or drop the session to stop.
+Consecutive copies of the same layout share a placement pattern. The
+packing search still materializes candidate layouts during selection.
+
+Use `solve_cnc_with_options` or `solve_cnc_by_sheet_count_with_options`
+to adjust full-result budgets and inspect layout rejections alongside
+`RankedJobPlan::plan`. Native defaults allow 4 million operations and
+16 million prerequisites across returned plans. WebAssembly defaults to
+1 million operations and 4 million prerequisites. Streaming applies only
+the sheet limits. Set `CncOptions::cache_bytes` to zero to disable route reuse.
+
+With the `irregular` feature, `start_irregular` streams grid paths.
+`start_irregular_precise` preserves signed coordinates and circular arcs.
+Set `PrecisionOptions` for inch or millimeter conversion, home in source
+units and vertical axis direction. Machine settings use the output unit.
+For fractional gaps, set `tool_clearances` to one minimum per machine tool.
+The planner uses the larger of each minimum and the tool's integer clearance.
+For checked polyline conversion, enable `linearize` and supply a positive
+`max_deviation` that covers chord approximation and any grid rounding.
 
 ## Choose a module
 

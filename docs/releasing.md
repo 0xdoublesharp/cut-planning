@@ -5,7 +5,7 @@
 Run the Rust example with the toolchain in [rust-toolchain.toml](../rust-toolchain.toml).
 
 ```sh
-git clone --depth 1 --branch v0.8.1 https://github.com/0xdoublesharp/bin-packing.git
+git clone --depth 1 --branch v0.8.2 https://github.com/0xdoublesharp/bin-packing.git
 git clone https://github.com/0xdoublesharp/cut-planning.git
 cd cut-planning
 cargo run --locked --example saw_planner
@@ -75,7 +75,8 @@ JavaScript certificates.
 ## First publication with a release candidate
 
 Bin Packing must be on crates.io at the required version and the matching
-GitHub tag must exist. For 0.1.0 those are `bin-packing 0.8.1` and `v0.8.1`.
+GitHub tag must exist. Match the version in [Cargo.toml](../Cargo.toml)
+and the default tag in [the release workflow](../.github/workflows/release.yml).
 The path dependency alone cannot pass a registry dry run.
 
 1. Set the crate, bindings, lockfiles and optional dependencies to `0.1.0-rc.1`.

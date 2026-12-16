@@ -6,7 +6,7 @@ const {solveWorkshop,renderSawGuide} = require(process.env.CUT_PLANNING_DIST + '
 const {strips} = require('../saw-plan-smoke.cjs');
 
 async function run() {
-  const browser = await chromium.launch({headless:true});
+  const browser = await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE_PATH});
   try {
     const {problem} = strips();
     problem.demands[0].name = '</span><img src=x onerror="window.bad=true">';
@@ -25,12 +25,18 @@ async function run() {
       if (path === '/') return route.fulfill({contentType:'text/html',
         body:`<!doctype html><script type="importmap">${JSON.stringify({imports})}</script>`});
       if (path === '/example.mjs') return route.fulfill({contentType:'text/javascript', body:example[1]});
+      if (path === '/cnc-workloads.mjs') return route.fulfill({
+        contentType:'text/javascript',path:join(__dirname,'cnc-workloads.mjs')
+      });
       if (path === '/worker.js') return route.fulfill({
         contentType:'text/javascript',
-        body: `import init, {solveWorkshop,renderSawGuide} from '/two-d/web.mjs';
-          await init();
+        body: `import init, {solveWorkshop,renderSawGuide,startCnc} from '/two-d/web.mjs';
+          import {checkCapacity} from '/cnc-workloads.mjs';
+          const {memory} = await init();
           const job = solveWorkshop(${JSON.stringify(problem)});
-          postMessage(renderSawGuide(job, 'mm'));`
+          const metrics = checkCapacity(startCnc,${process.env.CNC_SCALE === '1'},
+            () => ({wasmMemory:memory.buffer.byteLength}));
+          postMessage({guide:renderSawGuide(job, 'mm'),metrics});`
       });
       if (!['/two-d/web.mjs','/two-d/web/planner.js','/two-d/web/planner_bg.wasm'].includes(path)) {
         return route.abort();
@@ -43,16 +49,18 @@ async function run() {
     page.on('console', message => messages.push(message.text()));
     await page.evaluate(async () => { await import('/example.mjs'); });
     assert(messages.includes('3'), 'The browser README example should produce three passes');
-    const guide = await page.evaluate(() => new Promise((resolve,reject) => {
+    const {guide,metrics} = await page.evaluate(timeout => new Promise((resolve,reject) => {
       const worker = new Worker('/worker.js',{type:'module'});
-      const timer = setTimeout(() => reject(new Error('Worker did not return a guide')),15000);
+      const timer = setTimeout(() => reject(new Error('Worker did not return a guide')),timeout);
       worker.onerror = error => reject(new Error(error.message));
       worker.onmessage = event => {
         clearTimeout(timer);
         worker.terminate();
         resolve(event.data);
       };
-    }));
+    }), process.env.CNC_SCALE === '1' ? 300000 : 15000);
+    assert.equal(metrics[0].operations,600);
+    if (process.env.CNC_SCALE === '1') console.log('browser worker',metrics);
     assert.equal(guide,renderSawGuide(plan,'mm'));
     await page.setContent(guide);
     const active = page.locator('article:visible');

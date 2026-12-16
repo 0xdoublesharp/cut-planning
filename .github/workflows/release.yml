@@ -4,7 +4,7 @@ on:
     inputs:
       packing_ref:
         description: Bin Packing revision to rehearse with
-        default: v0.8.1
+        default: v0.8.2
         type: string
   push:
     tags: ['v*']
@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PACKING_REF: ${{ inputs.packing_ref || 'v0.8.1' }}
+  PACKING_REF: ${{ inputs.packing_ref || 'v0.8.2' }}
   RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
 
 defaults:
@@ -28,7 +28,7 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
     with:
-      packing_ref: ${{ inputs.packing_ref || 'v0.8.1' }}
+      packing_ref: ${{ inputs.packing_ref || 'v0.8.2' }}
       artifacts: true
 
   native:

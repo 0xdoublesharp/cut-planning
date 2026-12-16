@@ -1,9 +1,8 @@
-use super::{CncError, Operation, Route, Timing, distance};
+use super::{CncError, Operation, Route, Timing};
 
 pub(super) fn transition(machine: &Timing, prev: Option<&Operation>, next: &Operation) -> f64 {
     let change = machine.changed(prev, next);
-    let from = prev.map_or([0, 0], |p| p.end);
-    machine.rapid(distance(from, next.start))
+    machine.rapid(machine.travel(prev, next))
         + if change { machine.machine.change_seconds } else { 0. }
 }
 
@@ -106,6 +105,72 @@ fn exact(machine: &Timing, ops: &[Operation]) -> Result<Option<Vec<usize>>, CncE
     Ok(Some(order))
 }
 
+// Interleave the two coordinates so a bounded range scan samples nearby
+// points in both axes. The final ranking still uses calibrated motion time.
+fn morton([x, y]: [u32; 2]) -> u64 {
+    fn spread(v: u32) -> u64 {
+        let mut x = u64::from(v);
+        x = (x | x << 16) & 0x0000_ffff_0000_ffff;
+        x = (x | x << 8) & 0x00ff_00ff_00ff_00ff;
+        x = (x | x << 4) & 0x0f0f_0f0f_0f0f_0f0f;
+        x = (x | x << 2) & 0x3333_3333_3333_3333;
+        (x | x << 1) & 0x5555_5555_5555_5555
+    }
+    spread(x) | spread(y) << 1
+}
+
+const LOCAL_SEARCH_LIMIT: usize = 512;
+
+// Store two keys per ready operation: global position and position within
+// its tool. A tool change can be expensive even when other tools are closer.
+#[derive(Default)]
+struct Ready(std::collections::BTreeSet<(Option<usize>, u64, usize)>);
+
+impl Ready {
+    fn update(&mut self, i: usize, op: &Operation, insert: bool) {
+        for tool in [None, Some(op.tool)] {
+            let key = (tool, morton(op.start), i);
+            if insert {
+                self.0.insert(key);
+            } else {
+                self.0.remove(&key);
+            }
+        }
+    }
+
+    fn choose(
+        &self,
+        machine: &Timing,
+        ops: &[Operation],
+        prev: Option<&Operation>,
+        group: bool,
+    ) -> Option<usize> {
+        let mut best = None;
+        let mut visit = |&(_, _, i): &(_, _, usize)| {
+            let op = &ops[i];
+            let key = (group && machine.changed(prev, op), transition(machine, prev, op), i);
+            if best.is_none_or(|old| key < old) {
+                best = Some(key);
+            }
+        };
+        if self.0.len() <= 64 || ops.len() <= LOCAL_SEARCH_LIMIT {
+            self.0.iter().take(self.0.len() / 2).for_each(visit);
+        } else {
+            let pos = morton(prev.map_or_else(|| machine.home(), |op| op.end));
+            let mut sample = |tool| {
+                let pivot = (tool, pos, 0);
+                self.0.range((tool, 0, 0)..pivot).rev().take(8).for_each(&mut visit);
+                self.0.range(pivot..=(tool, u64::MAX, usize::MAX)).take(8).for_each(&mut visit);
+            };
+            sample(None);
+            if let Some(tool) = prev.map(|op| op.tool).or(machine.profile.mounted_tool) {
+                sample(Some(tool));
+            }
+        }
+        best.map(|(_, _, i)| i)
+    }
+}
+
 // Only compare operations whose prerequisites are complete. The original
 // index breaks ties independently of the order in which they became ready.
 fn greedy(
@@ -115,11 +180,11 @@ fn greedy(
 ) -> Result<(Vec<usize>, bool), CncError> {
     let mut pending = Vec::with_capacity(ops.len());
     let mut children = vec![Vec::new(); ops.len()];
-    let mut ready = Vec::new();
+    let mut ready = Ready::default();
     for (i, op) in ops.iter().enumerate() {
         pending.push(op.after.len());
         if op.after.is_empty() {
-            ready.push(i);
+            ready.update(i, op, true);
         }
         for &parent in &op.after {
             children[parent].push(i);
@@ -129,23 +194,15 @@ fn greedy(
     let mut prev: Option<&Operation> = None;
     let mut forced = true;
     while order.len() < ops.len() {
-        forced &= ready.len() == 1;
-        let mut best = None;
-        for (slot, &i) in ready.iter().enumerate() {
-            let op = &ops[i];
-            let key = (group && machine.changed(prev, op), transition(machine, prev, op), i, slot);
-            if best.is_none_or(|old| key < old) {
-                best = Some(key);
-            }
-        }
-        let (_, _, i, slot) = best.ok_or(CncError::Cycle)?;
-        ready.swap_remove(slot);
+        forced &= ready.0.len() == 2;
+        let i = ready.choose(machine, ops, prev, group).ok_or(CncError::Cycle)?;
+        ready.update(i, &ops[i], false);
         order.push(i);
         prev = Some(&ops[i]);
         for &child in &children[i] {
             pending[child] -= 1;
             if pending[child] == 0 {
-                ready.push(child);
+                ready.update(child, &ops[child], true);
             }
         }
     }
@@ -164,7 +221,7 @@ pub(super) fn score(
     let mut rapid_seconds = 0.;
     for &i in &order {
         let op = &ops[i];
-        let travel = distance(prev.map_or([0, 0], |p| p.end), op.start);
+        let travel = machine.travel(prev, op);
         rapid_distance += travel;
         rapid_seconds += machine.rapid(travel);
         tool_changes += usize::from(machine.changed(prev, op));
@@ -202,6 +259,11 @@ pub(super) fn score(
 // Bound the number of O(n²) passes independently of the quality of the seed.
 fn improve(machine: &Timing, ops: &[Operation], mut best: Route) -> Result<Route, CncError> {
     let n = ops.len();
+    // Larger jobs compare the two spatial traversals directly. Neither
+    // an all-pairs table nor a quadratic relocation pass is affordable.
+    if n > LOCAL_SEARCH_LIMIT {
+        return Ok(best);
+    }
     let mut children = vec![Vec::new(); n];
     for (i, op) in ops.iter().enumerate() {
         for &p in &op.after {

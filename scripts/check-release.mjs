@@ -22,6 +22,9 @@ assert.equal(crate.publish, null);
 assert.match(version, /^\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?$/);
 assert.equal(dependency.req, '^' + read('../bin-packing/Cargo.toml').match(/^version = "([^"]+)"/m)[1]);
 assert.equal(dependency.req, '^' + solver.version);
+const packingInput = workflow.match(/^      packing_ref:\n((?:        .+\n)+)/m)?.[1];
+assert.equal(packingInput?.match(/^\s*default: (\S+)/m)?.[1], 'v' + solver.version,
+  'The manual release must default to the matching Bin Packing tag');
 for (const source of [checks, workflow]) {
   const refs = Array.from(source.matchAll(/inputs\.packing_ref \|\| 'v([^']+)'/g), m => m[1]);
   assert(refs.length && refs.every(ref => ref === solver.version));

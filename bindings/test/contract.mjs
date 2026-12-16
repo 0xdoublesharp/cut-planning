@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { checkPlanner } from './roundtrip.cjs';
 import { replaySawJob } from './saw-replay.cjs';
 import { strips } from '../saw-plan-smoke.cjs';
+import { checkStreams } from './streams.mjs';
 
 const require = createRequire(import.meta.url);
 const root = process.env.CUT_PLANNING_DIST;
@@ -101,14 +102,34 @@ for (const [runtime, solver, planner] of [
   const shape = {bins:[{name:'sheet',shape:square(30)}],demands:[{name:'part',quantity:1,shape:square(10)}]};
   const nested = planner.planIrregular(shape,solver.solveIrregular(shape),machine,[[0]]);
   assert.equal(nested[0].plan.paths[0].operation.distance,40);
+  const batch = {bins:[{name:'sheet',shape:square(500),quantity:1}],
+    demands:[{name:'plate',quantity:2500,shape:square(10)}]};
+  const [dense] = planner.planIrregular(batch,solver.solveIrregular(batch),machine,[[0]]);
+  assert.equal(dense.plan.paths.length,2500);
+  assert.equal(new Set(dense.plan.route.order).size,2500);
+  assert.equal(dense.plan.route.exact_order,false);
+  const bulk = {sheets:[{name:'stock',width:500,height:500,quantity:1}],
+    demands:[{name:'part',quantity:2500,width:10,height:10,can_rotate:false}]};
+  assert.equal(planner.solveCnc(bulk,machine,[[paths[0]]]).sheets[0].route.order.length,2500);
   const unsafe = structuredClone(workshop);
   unsafe.best.solution.layouts[0].sheet_name='<img onerror="broken">';
   const html = planner.renderSawGuide(unsafe, '</script><img>');
   assert(!html.includes('<img'));
   assert(html.includes('Keep <b>Rip fence'));
-  const values = {plan, route, saw, evaluated, workshop, inventory, spaced, contours, calibrated, nested};
-  if (expected) assert.deepEqual(values, expected);
-  else expected = values;
+  const values = {plan, route, saw, evaluated, workshop, inventory, spaced, contours, calibrated, nested,
+    ...checkStreams(planner, solver, machine)};
+  if (expected) {
+    // Platform hypot implementations can round a signed diagonal differently.
+    // Keep path geometry, provenance, ordering and discrete fields exact.
+    const actual = values.precise[0].route;
+    const reference = expected.precise[0].route;
+    for (const field of ['rapid_distance', 'rapid_seconds', 'total_seconds']) {
+      assert(Math.abs(actual[field] - reference[field]) <=
+        4 * Number.EPSILON * Math.max(1, Math.abs(reference[field])), field);
+      actual[field] = reference[field];
+    }
+    assert.deepEqual(values, expected);
+  } else expected = values;
   console.log(runtime, 'planner contract passed');
 }
 const declarations = await readFile(join(root,'node/index.d.ts'),'utf8');
@@ -116,7 +137,8 @@ const names = [...declarations.matchAll(/export (?:declare )?function (\w+)\(/g)
 assert.deepEqual(Object.keys(require(join(root,'node'))).sort(),names);
 assert.deepEqual(Object.keys(web).filter(k=>k!=='default').sort(),names);
 let source = "import type * as API from " + JSON.stringify(join(root, 'wasm/web.mjs')) + ";\n";
-for (const [name, type] of Object.entries({plan:'JobPlan',route:'Route',saw:'EvaluatedSawLayout2D', workshop:'WorkshopPlan', inventory:'InventoryPlan',  contours:'ContourPlan',nested:'NestedSheet[]'})) {
+for (const [name, type] of Object.entries({plan:'JobPlan',route:'Route',saw:'EvaluatedSawLayout2D', workshop:'WorkshopPlan', inventory:'InventoryPlan', contours:'ContourPlan',nested:'NestedSheet[]',
+  first:'PlannedSheet',summary:'CncSummary',precise:'PrecisionSheet[]'})) {
   source += 'const ' + name + ': API.' + type + ' = ' + JSON.stringify(expected[name]) + ';\n';
 }
 await writeFile(join(tmpdir(), 'cnc-types.mts'),source);

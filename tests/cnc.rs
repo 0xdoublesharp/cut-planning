@@ -136,7 +136,7 @@ fn invalid_parameters_do_not_produce_a_partial_route() {
             Err(CncError::InvalidParameter(_))
         ));
     }
-    assert!(plan_route(&m, &vec![point(1, 0); 513]).is_err());
+    assert!(plan_route(&m, &vec![point(1, 0); 250_001]).is_err());
     assert_eq!(plan_route(&m, &[]).expect("empty").total_seconds, 0.);
 }
 
@@ -515,7 +515,7 @@ fn invalid_contours_stop_before_any_cut() {
     ] {
         assert!(plan_contours(&m, &[bad], Default::default()).is_err());
     }
-    assert!(plan_contours(&m, &vec![c; 513], Default::default()).is_err());
+    assert!(plan_contours(&m, &vec![c; 250_001], Default::default()).is_err());
     assert!(plan_contours(&m, &[], Default::default()).expect("empty").paths.is_empty());
 }
 
@@ -688,7 +688,7 @@ fn reject_missing_and_oversized_operation_templates() {
     for templates in [
         vec![vec![p.clone()]],
         vec![vec![], vec![p.clone()]],
-        vec![vec![p.clone(); 512], vec![p.clone()]],
+        vec![vec![p.clone(); 250_001], vec![p.clone()]],
     ] {
         assert!(matches!(
             solve_cnc(job(), Default::default(), &Default::default(), &m, &templates),
@@ -732,9 +732,438 @@ fn common_cuts_require_one_matching_reversible_pair() {
     }
     assert!(matches!(run(&vec![a.clone(); 3]), Err(CncError::InvalidOperation { index: 2, .. })));
     assert!(matches!(
-        run(&vec![a.clone(); 513]),
+        run(&vec![a.clone(); 250_001]),
         Err(CncError::InvalidParameter("contour budget"))
     ));
-    let long = Contour { points: (0..=65536).map(|x| [x, 0]).collect(), common_line: None, ..a };
+    let long =
+        Contour { points: (0..=4_000_000).map(|x| [x, 0]).collect(), common_line: None, ..a };
     assert!(matches!(run(&[long]), Err(CncError::InvalidParameter("contour budget"))));
+}
+
+fn verify_spatial_route(n: usize) {
+    use cut_planning::two_d::cnc::{MotionProfile, plan_profiled_route};
+    let mut ops: Vec<_> = (0..n)
+        .map(|i| {
+            let x = ((i * 7919) % n) as u32;
+            let start = [x % 500, x / 500];
+            Operation {
+                start,
+                end: start,
+                tool: i % 2,
+                distance: 0.,
+                after: if i % 5 == 0 { vec![i + 1] } else { vec![] },
+            }
+        })
+        .collect();
+    let m = machine(30.);
+    let profile = MotionProfile {
+        rapid_acceleration: Some(10.),
+        mounted_tool: Some(1),
+        ..Default::default()
+    };
+    let route = plan_profiled_route(&m, &ops, profile).expect("large sheet");
+    assert_eq!(route.order.len(), n);
+    assert!(!route.exact_order);
+    let mut done = vec![false; n];
+    for &i in &route.order {
+        assert!(!done[i] && ops[i].after.iter().all(|&j| done[j]));
+        done[i] = true;
+    }
+    assert_eq!(
+        route.total_seconds,
+        route.rapid_seconds + 30. * route.tool_changes as f64 + 2. * n as f64
+    );
+    if n < 5000 {
+        assert_eq!(route, plan_profiled_route(&m, &ops, profile).expect("repeat"));
+        ops[1].after.push(0);
+        assert_eq!(plan_route(&m, &ops), Err(CncError::Cycle));
+    }
+}
+
+#[test]
+fn indexed_routes_preserve_dependencies_and_tool_costs() {
+    verify_spatial_route(1500);
+}
+
+#[test]
+#[ignore = "release scale check"]
+fn cnc_sheet_scale() {
+    for n in [50_000, 250_000] {
+        let start = std::time::Instant::now();
+        verify_spatial_route(n);
+        eprintln!("{n} operations: {:?}", start.elapsed());
+    }
+}
+
+#[cfg(feature = "irregular")]
+#[test]
+#[ignore = "release scale check"]
+fn perforated_sheet_scale() {
+    use cut_planning::irregular::*;
+    use cut_planning::two_d::cnc::plan_irregular;
+    let ring = |points: &[(u32, u32)]| Contour2D::Polygon {
+        vertices: points.iter().map(|&(x, y)| Point2D { x: x.into(), y: y.into() }).collect(),
+    };
+    let holes: Vec<_> = (0..24)
+        .map(|id| {
+            let (x, y) = (2 + id % 6 * 4, 2 + id / 6 * 4);
+            ring(&[(x, y), (x + 2, y), (x + 2, y + 2), (x, y + 2)])
+        })
+        .collect();
+    let part = Polygon2D { exterior: ring(&[(0, 0), (26, 0), (26, 16), (22, 20), (0, 20)]), holes };
+    for (nx, ny) in [(50, 40), (100, 100)] {
+        let (w, h) = (nx * 27, ny * 21);
+        let quantity = (nx * ny) as usize;
+        let stock = ring(&[(0, 0), (w, 0), (w, h), (0, h)]);
+        let source: IrregularProblem = serde_json::from_value(serde_json::json!({
+            "bins":[{"name":"sheet","shape":{"components":[{"exterior":stock}]},"quantity":1}],
+            "demands":[{"name":"plate","shape":{"components":[part]},"quantity":quantity}]
+        }))
+        .expect("source");
+        let start = std::time::Instant::now();
+        let solution = solve_irregular(
+            source.clone(),
+            IrregularOptions { item_spacing: 1., ..Default::default() },
+        )
+        .expect("nest");
+        assert!(solution.feasible);
+        let nested = start.elapsed();
+        let result =
+            plan_irregular(&source, &solution, &machine(0.), &[vec![0]], 1, Default::default())
+                .expect("schedule");
+        assert_eq!(result.len(), 1);
+        let sheet = &result[0];
+        assert_eq!(sheet.plan.route.order.len(), 25 * quantity);
+        let mut done = vec![false; 25 * quantity];
+        for &i in &sheet.plan.route.order {
+            assert!(!done[i]);
+            assert_eq!(sheet.placement_indices[i], i / 25);
+            if i % 25 == 24 {
+                assert!(done[i - 24..i].iter().all(|&d| d));
+            }
+            done[i] = true;
+        }
+        eprintln!("{quantity} plates: {nested:?} nesting, {:?} total", start.elapsed());
+    }
+}
+
+#[test]
+fn rectangular_candidates_reach_the_planner_above_512_pieces() {
+    let mut p = job();
+    p.sheets[0].width = 180;
+    p.sheets[0].height = 60;
+    for part in &mut p.demands {
+        part.quantity = 300;
+        part.can_rotate = false;
+    }
+    let plan = solve_cnc(
+        p,
+        Default::default(),
+        &Default::default(),
+        &machine(1.),
+        &[vec![point(1, 0)], vec![point(3, 0)]],
+    )
+    .expect("bulk job");
+    assert_eq!(plan.sheets.len(), 1);
+    let sheet = &plan.sheets[0];
+    assert_eq!(sheet.route.order.len(), 600);
+    for (index, op) in sheet.operations.iter().enumerate() {
+        let part = &plan.packing.solution.layouts[0].placements[index];
+        let row = plan.packing.demand_indices[0][index];
+        assert_eq!(op.start, [part.x + [1, 3][row], part.y]);
+    }
+}
+
+#[test]
+#[ignore = "release scale check"]
+fn rectangular_cnc_scale() {
+    let mut p = job();
+    p.sheets[0].width = 600;
+    p.sheets[0].height = 1500;
+    p.sheets[0].quantity = Some(2);
+    for part in &mut p.demands {
+        part.quantity = 50_000;
+        part.can_rotate = false;
+    }
+    let start = std::time::Instant::now();
+    let plan = solve_cnc(
+        p,
+        Default::default(),
+        &Default::default(),
+        &machine(1.),
+        &[vec![point(1, 0)], vec![point(3, 0)]],
+    )
+    .expect("production order");
+    assert_eq!(plan.sheets.len(), 2);
+    for sheet in &plan.sheets {
+        assert_eq!(sheet.route.order.len(), 50_000);
+        assert_eq!(
+            sheet.route.order.iter().copied().collect::<std::collections::BTreeSet<_>>().len(),
+            50_000
+        );
+    }
+    eprintln!("100000 rectangular parts in {:?} including routing", start.elapsed());
+}
+
+#[test]
+fn streaming_keeps_copies_and_profile_and_only_charges_collectors() {
+    use cut_planning::two_d::cnc::{CncOptions, MotionProfile, solve_cnc_with_options, start_cnc};
+    let mut problem = job();
+    problem.sheets[0].width = 6;
+    problem.sheets[0].height = 3;
+    problem.sheets[0].quantity = Some(4);
+    problem.demands.truncate(1);
+    problem.demands[0].quantity = 4;
+    let paths = vec![vec![point(0, 0), Operation { after: vec![0], ..point(1, 1) }]];
+    let machine = machine(7.);
+    let profile =
+        Some(MotionProfile { mounted_tool: Some(0), load_seconds: 11., ..Default::default() });
+    let solve = |config| {
+        solve_cnc_with_options(
+            problem.clone(),
+            Default::default(),
+            &Default::default(),
+            &machine,
+            &paths,
+            profile,
+            config,
+        )
+    };
+    let expected =
+        solve(CncOptions { cache_bytes: 0, ..Default::default() }).expect("without cache");
+    assert_eq!(expected, solve(Default::default()).expect("with cache"));
+    assert_eq!(
+        expected.plan.sheets.iter().map(|s| s.route.tool_changes).collect::<Vec<_>>(),
+        [1, 2, 2, 2]
+    );
+    let small = CncOptions { max_output_operations: 7, ..Default::default() };
+    assert_eq!(solve(small), Err(CncError::OutputBudget(8, 4)));
+    assert_eq!(
+        solve(CncOptions { max_output_prerequisites: 3, ..Default::default() }),
+        Err(CncError::OutputBudget(8, 4))
+    );
+    assert_eq!(
+        solve(CncOptions { max_output_operations: 8, max_output_prerequisites: 4, cache_bytes: 1 })
+            .expect("exact output caps"),
+        expected
+    );
+    let open = || {
+        start_cnc(
+            problem.clone(),
+            Default::default(),
+            &Default::default(),
+            machine.clone(),
+            paths.clone(),
+            profile,
+            small,
+        )
+        .expect("stream")
+    };
+    let expected = expected.plan;
+    let mut stream = open();
+    assert_eq!(stream.summary().operation_count, 8);
+    assert_eq!(stream.summary().total_seconds, expected.total_seconds);
+    for (index, expected_sheet) in expected.sheets.into_iter().enumerate() {
+        assert_eq!(stream.delivered(), index);
+        let piece = stream.next_sheet().expect("pull").expect("one sheet");
+        assert_eq!(piece.plan, expected_sheet);
+        assert_eq!(piece.copy_indices, [index]);
+        assert_eq!(piece.demand_indices, [0]);
+        assert_eq!(piece.layout, expected.packing.solution.layouts[index]);
+    }
+    assert_eq!(stream.next_sheet(), Ok(None));
+    let mut stopped = open();
+    assert!(stopped.next_sheet().expect("first sheet").is_some());
+    stopped.cancel();
+    stopped.cancel();
+    assert_eq!(stopped.next_sheet(), Err(CncError::Cancelled));
+    assert_eq!(stopped.delivered(), 1);
+}
+
+#[test]
+#[ignore = "release scale check"]
+fn eight_tool_octagon_scale() {
+    use cut_planning::two_d::cnc::{Contour, plan_contours};
+    let mut m = machine(2.);
+    m.tools = (1..=8).map(|n| Tool { feed_per_minute: 60. * f64::from(n), clearance: 0 }).collect();
+    let paths: Vec<_> = (0..250_000)
+        .map(|i| {
+            let x = i % 500 * 4;
+            let y = i / 500 * 4;
+            Contour {
+                points: [[1, 0], [2, 0], [3, 1], [3, 2], [2, 3], [1, 3], [0, 2], [0, 1]]
+                    .into_iter()
+                    .map(|[dx, dy]| [x + dx, y + dy])
+                    .collect(),
+                closed: true,
+                tools: (0..8).collect(),
+                ..Default::default()
+            }
+        })
+        .collect();
+    let plan = plan_contours(&m, &paths, Default::default()).expect("eight-tool sheet");
+    assert_eq!(plan.route.order.len(), paths.len());
+    assert!(plan.paths.iter().all(|p| p.operation.tool == 7 && p.points.len() == 9));
+}
+
+#[test]
+fn mixed_stock_stream_matches_every_collected_identity() {
+    compare_distinct_sheets(2, 3);
+}
+
+#[test]
+#[ignore = "release scale check"]
+fn distinct_sheet_scale_without_route_reuse() {
+    compare_distinct_sheets(32, 8192);
+}
+
+fn compare_distinct_sheets(rows: usize, passes: usize) {
+    use cut_planning::two_d::cnc::{CncOptions, MotionProfile, solve_cnc_with_options, start_cnc};
+    let mut p = job();
+    let stock = p.sheets[0].clone();
+    p.sheets = [82, 83]
+        .map(|width| Sheet2D { width, height: 3, quantity: Some(rows / 2), ..stock.clone() })
+        .to_vec();
+    // Duplicate names and distinct widths. Every panel occupies a full
+    // sheet, so no consecutive layouts share a cache key.
+    p.demands = (0..rows)
+        .map(|i| RectDemand2D { width: 51 + i as u32, can_rotate: false, ..p.demands[0].clone() })
+        .collect();
+    let templates: Vec<_> = (0..rows)
+        .map(|row| {
+            (0..passes)
+                .map(|i| Operation {
+                    after: i.checked_sub(1).into_iter().collect(),
+                    ..point((i % 17) as u32, row % 2)
+                })
+                .collect()
+        })
+        .collect();
+    let m = machine(9.);
+    let profile =
+        Some(MotionProfile { mounted_tool: Some(1), load_seconds: 12., ..Default::default() });
+    let limits = CandidateOptions2D { max_solves: 1, ..Default::default() };
+    let uncached = CncOptions { cache_bytes: 0, ..Default::default() };
+    let solve = |config| {
+        solve_cnc_with_options(
+            p.clone(),
+            Default::default(),
+            &limits,
+            &m,
+            &templates,
+            profile,
+            config,
+        )
+        .expect("collector")
+    };
+    let reference = solve(uncached);
+    assert_eq!(reference, solve(Default::default()));
+    let expected = reference.plan;
+    assert_eq!(expected.sheets.len(), rows);
+    assert!([0, 1].iter().all(|stock| expected.packing.stock_indices.contains(stock)));
+    for config in [uncached, CncOptions::default()] {
+        let mut stream = start_cnc(
+            p.clone(),
+            Default::default(),
+            &limits,
+            m.clone(),
+            templates.clone(),
+            profile,
+            config,
+        )
+        .expect("stream");
+        assert_eq!(stream.summary().total_seconds, expected.total_seconds);
+        for (i, sheet) in expected.sheets.iter().enumerate() {
+            let actual = stream.next_sheet().expect("pull").expect("sheet");
+            assert_eq!(actual.plan, *sheet);
+            assert_eq!(actual.layout, expected.packing.solution.layouts[i]);
+            assert_eq!(actual.stock_index, expected.packing.stock_indices[i]);
+            assert_eq!(actual.demand_indices, expected.packing.demand_indices[i]);
+            assert_eq!(actual.copy_indices, expected.packing.copy_indices[i]);
+        }
+        assert_eq!(stream.next_sheet(), Ok(None));
+    }
+}
+
+#[test]
+fn rejected_sheet_does_not_hide_a_legal_candidate_or_a_cycle() {
+    use cut_planning::two_d::cnc::{
+        SheetResource, solve_cnc_by_sheet_count_with_options, solve_cnc_with_options,
+    };
+    let mut p = job();
+    let s = &mut p.sheets[0];
+    s.width = 35;
+    s.height = 21;
+    s.kerf = 3;
+    s.quantity = None;
+    p.demands = [(15, 6), (14, 6), (10, 12), (12, 3), (6, 10), (4, 14)]
+        .into_iter()
+        .map(|(width, height)| RectDemand2D {
+            name: "same".into(),
+            width,
+            height,
+            quantity: 1,
+            can_rotate: true,
+        })
+        .collect();
+    // Repeated prerequisites exercise the dependency cap without a huge operation list.
+    let mut template = vec![point(0, 0); 1000];
+    for op in &mut template[1..] {
+        op.after = vec![0; 700];
+    }
+    let mut paths = vec![template; 6];
+    let m = machine(0.);
+    let capped = CandidateOptions2D { max_sheet_count: Some(1), ..Default::default() };
+    let Err(CncError::SheetCapacity(rejections)) =
+        solve_cnc(p.clone(), Default::default(), &capped, &m, &paths)
+    else {
+        panic!("expected capacity error")
+    };
+    assert!(!rejections.is_empty());
+    assert!(rejections.iter().all(|r| r.sheet_count == 1
+        && r.sheet_index == 0
+        && r.observed == 6 * 999 * 700
+        && r.resource == SheetResource::Prerequisites));
+    paths[0][0].after.push(1);
+    assert_eq!(solve_cnc(p.clone(), Default::default(), &capped, &m, &paths), Err(CncError::Cycle));
+    // A 250,002-operation layout is inadmissible. Every two-sheet split fits.
+    let mut chain = vec![point(0, 0); 41_667];
+    for (i, op) in chain.iter_mut().enumerate().skip(1) {
+        op.after.push(i - 1);
+    }
+    let paths = vec![chain; 6];
+    let expanded = CandidateOptions2D {
+        max_sheet_count: Some(2),
+        max_waste_area: Some(u64::MAX),
+        max_material_cost: Some(20.),
+        ..Default::default()
+    };
+    let plan = solve_cnc_with_options(
+        p.clone(),
+        Default::default(),
+        &expanded,
+        &m,
+        &paths,
+        None,
+        Default::default(),
+    )
+    .expect("two sheets");
+    assert_eq!(plan.plan.sheets.len(), 2);
+    assert!(
+        plan.rejections
+            .iter()
+            .any(|r| r.resource == SheetResource::Operations && r.observed == 250_002)
+    );
+    assert!(plan.plan.candidates_scored > 0);
+    let by_count = solve_cnc_by_sheet_count_with_options(
+        p,
+        Default::default(),
+        &expanded,
+        &m,
+        &paths,
+        None,
+        Default::default(),
+    )
+    .expect("by count");
+    assert_eq!(by_count, [plan]);
 }

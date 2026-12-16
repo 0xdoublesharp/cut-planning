@@ -60,8 +60,8 @@ for (const variant of ['', '/one-d', '/two-d', '/planning']) {
   const bundled = await import(name + variant);
   const exposed = names.filter(fn => {
     if (variant === '/one-d') return fn.startsWith('plan1d');
-    if (variant === '/two-d') return !fn.startsWith('plan1d') && fn !== 'planIrregular';
-    if (variant === '/planning') return (fn.startsWith('plan') && fn !== 'planIrregular') || fn === 'evaluateSawLayouts';
+    if (variant === '/two-d') return !fn.startsWith('plan1d') && !fn.includes('Irregular');
+    if (variant === '/planning') return (fn.startsWith('plan') && !fn.includes('Irregular')) || fn === 'evaluateSawLayouts';
     return true;
   });
   for (const api of [web,node,bundled]) {
