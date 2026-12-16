@@ -56,8 +56,8 @@ jobs:
           cd "$RUNNER_TEMP"
           curl -fsSLO --retry 3 https://github.com/tlaplus/tlapm/releases/download/1.6.0-pre/tlapm-1.6.0-pre-x86_64-linux-gnu.tar.gz
           curl -fsSLO --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
-          echo '3a9ab65b423faaa59bdd21190db76f6861df8f220a8201e80707804634a83785  tlapm-1.6.0-pre-x86_64-linux-gnu.tar.gz' | sha256sum -c -
-          echo '23fd7a13617b05a86f2ed3de0d86776968fa1f4096bbff2f5db98190728d091d  tla2tools.jar' | sha256sum -c -
+          echo 'a4805d30cfee8bd3230f1a76bfcf2458233dadb2817bf2a0afa0ce993388d4e1  tlapm-1.6.0-pre-x86_64-linux-gnu.tar.gz' | sha256sum -c -
+          echo 'b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7  tla2tools.jar' | sha256sum -c -
           tar xzf tlapm-1.6.0-pre-x86_64-linux-gnu.tar.gz
           echo "$RUNNER_TEMP/tlapm/bin" >> "$GITHUB_PATH"
       - name: Verify Rust certificates, cutting proofs and workshop traces
