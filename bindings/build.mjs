@@ -22,7 +22,14 @@ const version = metadata.packages.find(p => p.name === 'cut-planning').version;
 assert.equal(metadata.packages.find(p => p.name === 'cut-planning-js').version, version);
 const declarations = read('index.d.ts').replace("'@0xdoublesharp/bin-packing'", "'./packing.js'");
 const all = [...declarations.matchAll(/^export (?:declare )?function (\w+)\(/gm)].map(match => match[1]);
-const publicTypes = [...declarations.matchAll(/^export (?:type|interface) (\w+)/gm)].map(match => match[1]);
+const reexportedTypes = [...declarations.matchAll(/^export type \{([^}]+)\}/gm)]
+  .flatMap(match => match[1].split(',').map(name => name.trim()).filter(Boolean));
+const publicTypes = [
+  ...new Set([
+    ...reexportedTypes,
+    ...[...declarations.matchAll(/^export (?:type|interface) (\w+)/gm)].map(match => match[1]),
+  ]),
+];
 const bars = ['plan1dCuts', 'plan1d_cuts'];
 const sheets = ['plan2dCuts', 'plan2d_cuts', 'plan2dSawCuts', 'evaluateSawLayouts', 'planContours', 'planRoute'];
 const variants = [

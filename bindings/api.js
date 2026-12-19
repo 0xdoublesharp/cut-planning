@@ -1,13 +1,21 @@
 // Shared implementation for the Node addon, Node WASM and browser WASM.
+const SAFE_INT_KEYS = new Set([
+  'seed', 'max_waste_area', 'cache_bytes', 'max_output_operations',
+  'max_output_prerequisites', 'max_sheet_count', 'max_states', 'beam_width',
+  'baseline_max_states', 'max_layouts', 'max_open_sheets', 'max_staged_pieces',
+  'max_candidate_solves', 'max_future_parts', 'quantity', 'min_usable_side',
+  'next_id', 'id', 'scale',
+]);
+
 function createPlanner(planJson, SheetCursor) {
   function encode(payload) {
     const depths = new WeakMap();
     const input = JSON.stringify(payload, function (key, value) {
       const depth = (depths.get(this) ?? -1) + 1;
-      if (depth > 128) throw new RangeError('input exceeds the supported JSON nesting depth');
+      if (depth >= 128) throw new RangeError('input exceeds the supported JSON nesting depth');
       if (typeof value === 'number') {
         if (!Number.isFinite(value)) throw new RangeError('all numeric fields must be finite');
-        if (['seed', 'max_waste_area', 'cache_bytes', 'max_output_operations', 'max_output_prerequisites'].includes(key) && !Number.isSafeInteger(value)) {
+        if (SAFE_INT_KEYS.has(key) && !Number.isSafeInteger(value)) {
           throw new RangeError(key + ' must be a safe integer');
         }
       } else if (value && typeof value === 'object') {
@@ -65,6 +73,7 @@ function createPlanner(planJson, SheetCursor) {
       get status() { return status; },
       get delivered() { return delivered; },
       nextSheet, cancel, dispose: cancel,
+      ...(typeof Symbol.dispose === 'symbol' ? { [Symbol.dispose]: cancel } : {}),
       *[Symbol.iterator]() {
         try {
           while (status !== 'completed') yield nextSheet();

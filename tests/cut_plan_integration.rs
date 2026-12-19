@@ -729,3 +729,214 @@ fn plan_is_deterministic_for_fixed_inputs() {
     let plan_f = plan_cuts_2d(&pinwheel, &opts_cnc).expect("plan f");
     assert_eq!(plan_e, plan_f, "CNC plan must be deterministic");
 }
+
+#[test]
+fn cut_plan_error_serde_roundtrip_all_variants() {
+    for err in [
+        CutPlanError::InvalidOptions("bad cost".to_string()),
+        CutPlanError::NonGuillotineNotCuttable { sheet_name: "sheet-a".to_string() },
+    ] {
+        let json = serde_json::to_string(&err).expect("serialize CutPlanError");
+        let back: CutPlanError = serde_json::from_str(&json).expect("deserialize CutPlanError");
+        assert_eq!(back, err);
+    }
+}
+
+#[test]
+fn one_d_groups_cuts_and_places_exact_fill_singleton_last() {
+    use cut_planning::one_d::{CutAssignment1D, OneDSolution, SolverMetrics1D, StockLayout1D};
+    let problem = OneDProblem {
+        stock: vec![Stock1D {
+            name: "bar".into(),
+            length: 100,
+            kerf: 0,
+            trim: 0,
+            cost: 1.0,
+            available: None,
+        }],
+        demands: vec![
+            CutDemand1D { name: "a".into(), length: 40, quantity: 1 },
+            CutDemand1D { name: "b".into(), length: 30, quantity: 2 },
+        ],
+    };
+    let make_sol = |cuts: Vec<(&str, u32)>, used: u32| OneDSolution {
+        algorithm: "manual".into(),
+        exact: false,
+        lower_bound: None,
+        stock_count: 1,
+        total_waste: u64::from(100 - used),
+        total_cost: 1.0,
+        layouts: vec![StockLayout1D {
+            stock_name: "bar".into(),
+            stock_length: 100,
+            used_length: used,
+            remaining_length: 100 - used,
+            waste: 100 - used,
+            cost: 1.0,
+            cuts: cuts
+                .into_iter()
+                .map(|(n, l)| CutAssignment1D { name: n.into(), length: l })
+                .collect(),
+        }],
+        stock_requirements: vec![],
+        unplaced: vec![],
+        metrics: SolverMetrics1D {
+            iterations: 0,
+            generated_patterns: 0,
+            enumerated_patterns: 0,
+            explored_states: 0,
+            notes: vec![],
+        },
+    };
+    // Exact fill with descending [40, 30, 30] and interleaved [30, 40, 30] both need only 1 reset.
+    let plan_desc = plan_cuts_1d(
+        &problem,
+        &make_sol(vec![("a", 40), ("b", 30), ("b", 30)], 100),
+        &CutPlanOptions1D::default(),
+    )
+    .expect("exact fill desc");
+    let plan_inter = plan_cuts_1d(
+        &problem,
+        &make_sol(vec![("b", 30), ("a", 40), ("b", 30)], 100),
+        &CutPlanOptions1D::default(),
+    )
+    .expect("exact fill interleaved");
+    assert_eq!(plan_desc.bar_plans[0].num_fence_resets, 1);
+    assert_eq!(plan_inter.bar_plans[0].num_fence_resets, 1);
+    assert_eq!(plan_desc.bar_plans[0].num_cuts, 2);
+
+    // Empty solution for a non-empty problem must be rejected instead of silently passing.
+    let mut empty = make_sol(vec![], 100);
+    empty.layouts.clear();
+    empty.stock_count = 0;
+    assert!(matches!(
+        plan_cuts_1d(&problem, &empty, &CutPlanOptions1D::default()),
+        Err(CutPlanError::InvalidOptions(_))
+    ));
+
+    // Signed -0.0 cost is canonicalized to +0.0.
+    let zero_plan = plan_cuts_1d(
+        &problem,
+        &make_sol(vec![("a", 40), ("b", 30), ("b", 30)], 100),
+        &CutPlanOptions1D {
+            cut_cost: Some(-0.0),
+            fence_reset_cost: Some(-0.0),
+            ..Default::default()
+        },
+    )
+    .expect("neg zero");
+    assert!(!zero_plan.effective_costs.cut_cost.is_sign_negative());
+    assert!(!zero_plan.effective_costs.fence_reset_cost.is_sign_negative());
+}
+
+#[test]
+fn two_d_legacy_rejects_sheet_count_mismatch_overhang_and_unknown_fields() {
+    let mut sol = pinwheel_solution();
+    sol.sheet_count = 2;
+    assert!(matches!(
+        plan_cuts_2d(
+            &sol,
+            &CutPlanOptions2D { preset: CutPlanPreset2D::CncRouter, ..Default::default() }
+        ),
+        Err(CutPlanError::InvalidOptions(_))
+    ));
+
+    let overhang = TwoDSolution {
+        algorithm: "manual".into(),
+        guillotine: true,
+        sheet_count: 1,
+        total_waste_area: 0,
+        total_kerf_area: 0,
+        total_cost: 1.0,
+        max_usable_drop_area: 0,
+        total_sum_sq_usable_drop_areas: 0,
+        layouts: vec![SheetLayout2D {
+            sheet_name: "s".into(),
+            width: 100,
+            height: 100,
+            cost: 1.0,
+            placements: vec![Placement2D {
+                name: "p".into(),
+                x: 10,
+                y: 0,
+                width: 100,
+                height: 100,
+                rotated: false,
+            }],
+            used_area: 10_000,
+            waste_area: 0,
+            kerf_area: 0,
+            largest_usable_drop_area: 0,
+            sum_sq_usable_drop_areas: 0,
+        }],
+        unplaced: vec![],
+        metrics: SolverMetrics2D { iterations: 0, explored_states: 0, notes: vec![] },
+    };
+    for (x, y) in [(10, 0), (0, 10)] {
+        let mut case = overhang.clone();
+        case.layouts[0].placements[0].x = x;
+        case.layouts[0].placements[0].y = y;
+        for preset in [CutPlanPreset2D::TableSaw, CutPlanPreset2D::CncRouter] {
+            assert!(matches!(
+                plan_cuts_2d(&case, &CutPlanOptions2D { preset, ..Default::default() }),
+                Err(CutPlanError::InvalidOptions(_))
+            ));
+        }
+    }
+
+    assert!(serde_json::from_str::<CutPlanOptions1D>(r#"{"unknown": 1}"#).is_err());
+    assert!(serde_json::from_str::<CutPlanOptions2D>(r#"{"unknown": 1}"#).is_err());
+}
+
+#[test]
+fn reference_doc_defaults_match_rust_types() {
+    use cut_planning::two_d::{cnc::*, reuse::*, saw_plan::*};
+    let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/reference.md"))
+        .expect("read docs/reference.md");
+    let extract = |heading: &str| -> serde_json::Value {
+        let marker = format!("### {heading}\n\n```json\n");
+        let start =
+            doc.find(&marker).unwrap_or_else(|| panic!("missing section {heading}")) + marker.len();
+        let end = doc[start..].find("\n```").expect("closing fence") + start;
+        serde_json::from_str(&doc[start..end]).expect("valid json in reference.md")
+    };
+    assert_eq!(
+        extract("CutPlanOptions1D"),
+        serde_json::to_value(CutPlanOptions1D::default()).expect("1d")
+    );
+    assert_eq!(
+        extract("CutPlanOptions2D"),
+        serde_json::to_value(CutPlanOptions2D::default()).expect("2d")
+    );
+    assert_eq!(
+        extract("ReuseOptions2D"),
+        serde_json::to_value(ReuseOptions2D::default()).expect("reuse")
+    );
+    assert_eq!(
+        extract("SawPlanOptions2D"),
+        serde_json::to_value(SawPlanOptions2D::default()).expect("saw")
+    );
+    assert_eq!(
+        extract("SawSearchLimits2D"),
+        serde_json::to_value(SawSearchLimits2D::default()).expect("search")
+    );
+    assert_eq!(
+        extract("SawWeights2D"),
+        serde_json::to_value(SawWeights2D::default()).expect("weights")
+    );
+    assert_eq!(extract("StopLimits"), serde_json::to_value(StopLimits::default()).expect("stops"));
+    assert_eq!(
+        extract("WorkshopOptions"),
+        serde_json::to_value(WorkshopOptions::default()).expect("workshop")
+    );
+    assert_eq!(
+        extract("MotionProfile"),
+        serde_json::to_value(MotionProfile::default()).expect("profile")
+    );
+    assert_eq!(extract("CncOptions"), serde_json::to_value(CncOptions::default()).expect("cnc"));
+    #[cfg(feature = "irregular")]
+    assert_eq!(
+        extract("PrecisionOptions"),
+        serde_json::to_value(PrecisionOptions::default()).expect("precision")
+    );
+}

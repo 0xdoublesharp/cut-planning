@@ -1,4 +1,4 @@
-use cut_planning::two_d::{cnc::*, saw_plan::*, spacing::*, *};
+use cut_planning::two_d::{cnc::*, reuse::*, saw_plan::*, spacing::*, *};
 use std::collections::BTreeSet;
 
 pub fn check(bytes: &[u8]) {
@@ -154,4 +154,75 @@ pub fn check(bytes: &[u8]) {
     }
     assert_eq!(done.len(), n);
     assert!((total - route.total_seconds).abs() < 1e-7);
+
+    // Exercise workshop scheduling (machine, edge relief, stop limits) and inventory reuse.
+    let mut wp = p.clone();
+    wp.sheets[0].edge_kerf_relief = at(0) % 2 == 1;
+    let machine_kind = if at(6) % 2 == 0 { SawMachine2D::TableSaw } else { SawMachine2D::PanelSaw };
+    let stops = if at(7) % 2 == 0 {
+        StopLimits::default()
+    } else {
+        StopLimits {
+            rip_fence: Some(width + 10),
+            crosscut_stop: Some(height + 10),
+            panel_stop: Some(width.max(height) + 10),
+        }
+    };
+    let workshop_opts = WorkshopOptions {
+        saw: SawPlanOptions2D {
+            machine: machine_kind,
+            search: SawSearchLimits2D { max_states: 20, beam_width: 4, ..Default::default() },
+            ..Default::default()
+        },
+        stops,
+        max_layouts: 2,
+        ..Default::default()
+    };
+    if let Ok(plan) = solve_workshop(&wp, TwoDOptions::default(), &workshop_opts) {
+        assert!(plan.steps.len() >= plan.pass_lower_bound);
+        assert_eq!(plan.steps.len(), plan.best.plan.counts.cuts);
+    }
+
+    let mat = Material { grade: "ply".into(), thickness: 18, grain: Grain::None };
+    let order = InventoryOrder {
+        material: mat.clone(),
+        kerf: k,
+        available: vec![Remnant { id: 0, material: mat, width: width + k, height: height + k }],
+        next_id: 1,
+        forecast: Default::default(),
+    };
+    if let Ok(inv) = solve_with_inventory(&p, &order, &workshop_opts) {
+        let mut seen = BTreeSet::new();
+        for r in &inv.available {
+            assert!(seen.insert(r.id) && r.id < inv.next_id);
+        }
+        for &id in &inv.consumed {
+            assert!(!seen.contains(&id));
+        }
+    }
+
+    // Exercise profiled routing (acceleration + initial mounted tool) and contour planning.
+    let profile = MotionProfile {
+        rapid_acceleration: Some(1.0 + f64::from(at(3) % 20)),
+        load_seconds: f64::from(at(2) % 5),
+        mounted_tool: Some((at(5) % 3) as usize),
+    };
+    let profiled = plan_profiled_route(&m, &ops, profile).expect("profiled DAG");
+    assert_eq!(profiled.order.len(), n);
+    let contours: Vec<Contour> = (0..n.min(8))
+        .map(|i| {
+            let x = at(4 * i + 2);
+            let y = at(4 * i + 3);
+            Contour {
+                points: vec![[x, y], [x + 4, y], [x + 4, y + 4], [x, y + 4]],
+                closed: true,
+                reversible: false,
+                tools: vec![(at(4 * i + 4) % 3) as usize],
+                after: vec![],
+                common_line: None,
+            }
+        })
+        .collect();
+    let cplan = plan_contours(&m, &contours, profile).expect("contours");
+    assert_eq!(cplan.paths.len(), contours.len());
 }

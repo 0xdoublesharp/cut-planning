@@ -119,22 +119,107 @@ fn morton([x, y]: [u32; 2]) -> u64 {
     spread(x) | spread(y) << 1
 }
 
-const LOCAL_SEARCH_LIMIT: usize = 512;
+const EXACT_NN_LIMIT: usize = 512;
 
-// Store two keys per ready operation: global position and position within
-// its tool. A tool change can be expensive even when other tools are closer.
-#[derive(Default)]
-struct Ready(std::collections::BTreeSet<(Option<usize>, u64, usize)>);
+struct Children {
+    offsets: Vec<usize>,
+    edges: Vec<usize>,
+}
+
+impl Children {
+    fn new(ops: &[Operation]) -> Self {
+        let n = ops.len();
+        let mut offsets = vec![0usize; n + 1];
+        for op in ops {
+            for &parent in &op.after {
+                offsets[parent + 1] += 1;
+            }
+        }
+        for i in 0..n {
+            offsets[i + 1] += offsets[i];
+        }
+        let mut edges = vec![0usize; offsets[n]];
+        let mut cursor = offsets[..n].to_vec();
+        for (i, op) in ops.iter().enumerate() {
+            for &parent in &op.after {
+                edges[cursor[parent]] = i;
+                cursor[parent] += 1;
+            }
+        }
+        Self { offsets, edges }
+    }
+
+    fn of(&self, i: usize) -> &[usize] {
+        &self.edges[self.offsets[i]..self.offsets[i + 1]]
+    }
+}
+
+// Normalize physical coordinates with preserved aspect ratio so Z-order curves
+// stay isotropic even on non-square sheets or rank-indexed precision axes.
+// A second curve shifted by half the range bridges power-of-two quadrant seams.
+struct Spatial {
+    min: [f64; 2],
+    scale: f64,
+}
+
+impl Spatial {
+    fn new(machine: &Timing, ops: &[Operation]) -> Self {
+        let home = machine.coords(machine.home());
+        let (mut min, mut max) = (home, home);
+        for op in ops {
+            for p in [machine.coords(op.start), machine.coords(op.end)] {
+                min[0] = min[0].min(p[0]);
+                min[1] = min[1].min(p[1]);
+                max[0] = max[0].max(p[0]);
+                max[1] = max[1].max(p[1]);
+            }
+        }
+        let span = (max[0] - min[0]).max(max[1] - min[1]);
+        let scale = (span > 0. && span.is_finite())
+            .then(|| f64::from(1u32 << 30) / span)
+            .filter(|s| s.is_finite())
+            .unwrap_or(0.);
+        Self { min, scale }
+    }
+
+    fn keys(&self, machine: &Timing, point: [u32; 2]) -> [u64; 2] {
+        let [x, y] = machine.coords(point);
+        let nx = (((x - self.min[0]) * self.scale) as u32).min(1 << 30);
+        let ny = (((y - self.min[1]) * self.scale) as u32).min(1 << 30);
+        const SHIFT: u32 = 1 << 29;
+        [morton([nx, ny]), morton([nx + SHIFT, ny + SHIFT])]
+    }
+}
+
+// Store global and per-tool keys per ready operation. Large jobs also index
+// the shifted curve so spatial lookups do not miss across quadrant boundaries.
+struct Ready {
+    entries: std::collections::BTreeSet<(u8, Option<usize>, u64, usize)>,
+    count: usize,
+    two_curves: bool,
+}
 
 impl Ready {
-    fn update(&mut self, i: usize, op: &Operation, insert: bool) {
-        for tool in [None, Some(op.tool)] {
-            let key = (tool, morton(op.start), i);
-            if insert {
-                self.0.insert(key);
-            } else {
-                self.0.remove(&key);
+    fn new(two_curves: bool) -> Self {
+        Self { entries: std::collections::BTreeSet::new(), count: 0, two_curves }
+    }
+
+    fn update(&mut self, i: usize, op: &Operation, keys: [u64; 2], insert: bool) {
+        let curves = if self.two_curves { 2 } else { 1 };
+        for (curve, &pos_key) in keys.iter().enumerate().take(curves) {
+            for tool in [None, Some(op.tool)] {
+                let key = (curve as u8, tool, pos_key, i);
+                if insert {
+                    self.entries.insert(key);
+                } else {
+                    self.entries.remove(&key);
+                }
             }
+        }
+        if insert {
+            self.count += 1;
+        } else {
+            self.count -= 1;
         }
     }
 
@@ -142,29 +227,40 @@ impl Ready {
         &self,
         machine: &Timing,
         ops: &[Operation],
+        spatial: &Spatial,
         prev: Option<&Operation>,
         group: bool,
     ) -> Option<usize> {
         let mut best = None;
-        let mut visit = |&(_, _, i): &(_, _, usize)| {
+        let mut visit = |&(_, _, _, i): &(u8, Option<usize>, u64, usize)| {
             let op = &ops[i];
             let key = (group && machine.changed(prev, op), transition(machine, prev, op), i);
             if best.is_none_or(|old| key < old) {
                 best = Some(key);
             }
         };
-        if self.0.len() <= 64 || ops.len() <= LOCAL_SEARCH_LIMIT {
-            self.0.iter().take(self.0.len() / 2).for_each(visit);
+        if self.count <= 64 || !self.two_curves {
+            self.entries.range((0, None, 0, 0)..=(0, None, u64::MAX, usize::MAX)).for_each(visit);
         } else {
-            let pos = morton(prev.map_or_else(|| machine.home(), |op| op.end));
-            let mut sample = |tool| {
-                let pivot = (tool, pos, 0);
-                self.0.range((tool, 0, 0)..pivot).rev().take(8).for_each(&mut visit);
-                self.0.range(pivot..=(tool, u64::MAX, usize::MAX)).take(8).for_each(&mut visit);
+            let pos = spatial.keys(machine, prev.map_or_else(|| machine.home(), |op| op.end));
+            let mut sample = |curve: usize, tool: Option<usize>| {
+                let pivot = (curve as u8, tool, pos[curve], 0);
+                self.entries
+                    .range((curve as u8, tool, 0, 0)..pivot)
+                    .rev()
+                    .take(12)
+                    .for_each(&mut visit);
+                self.entries
+                    .range(pivot..=(curve as u8, tool, u64::MAX, usize::MAX))
+                    .take(12)
+                    .for_each(&mut visit);
             };
-            sample(None);
-            if let Some(tool) = prev.map(|op| op.tool).or(machine.profile.mounted_tool) {
-                sample(Some(tool));
+            let active = prev.map(|op| op.tool).or(machine.profile.mounted_tool);
+            for curve in 0..2 {
+                sample(curve, None);
+                if let Some(tool) = active {
+                    sample(curve, Some(tool));
+                }
             }
         }
         best.map(|(_, _, i)| i)
@@ -176,33 +272,32 @@ impl Ready {
 fn greedy(
     machine: &Timing,
     ops: &[Operation],
+    children: &Children,
+    spatial: &Spatial,
+    start_keys: &[[u64; 2]],
     group: bool,
 ) -> Result<(Vec<usize>, bool), CncError> {
     let mut pending = Vec::with_capacity(ops.len());
-    let mut children = vec![Vec::new(); ops.len()];
-    let mut ready = Ready::default();
+    let mut ready = Ready::new(ops.len() > EXACT_NN_LIMIT);
     for (i, op) in ops.iter().enumerate() {
         pending.push(op.after.len());
         if op.after.is_empty() {
-            ready.update(i, op, true);
-        }
-        for &parent in &op.after {
-            children[parent].push(i);
+            ready.update(i, op, start_keys[i], true);
         }
     }
     let mut order = Vec::with_capacity(ops.len());
     let mut prev: Option<&Operation> = None;
     let mut forced = true;
     while order.len() < ops.len() {
-        forced &= ready.0.len() == 2;
-        let i = ready.choose(machine, ops, prev, group).ok_or(CncError::Cycle)?;
-        ready.update(i, &ops[i], false);
+        forced &= ready.count == 1;
+        let i = ready.choose(machine, ops, spatial, prev, group).ok_or(CncError::Cycle)?;
+        ready.update(i, &ops[i], start_keys[i], false);
         order.push(i);
         prev = Some(&ops[i]);
-        for &child in &children[i] {
+        for &child in children.of(i) {
             pending[child] -= 1;
             if pending[child] == 0 {
-                ready.update(child, &ops[child], true);
+                ready.update(child, &ops[child], start_keys[child], true);
             }
         }
     }
@@ -253,40 +348,113 @@ pub(super) fn score(
     })
 }
 
-// Move one independent operation or a run of up to three. An insertion
-// before k preserves the DAG iff no external parent is at/after k and no
-// external child is before k. Only three directed links change per move.
-// Bound the number of O(n²) passes independently of the quality of the seed.
-fn improve(machine: &Timing, ops: &[Operation], mut best: Route) -> Result<Route, CncError> {
+fn gather_at(sorted: &[usize], mid: usize, radius: usize, out: &mut Vec<usize>) {
+    let lo = mid.saturating_sub(radius);
+    let hi = (mid + radius + 1).min(sorted.len());
+    out.extend_from_slice(&sorted[lo..hi]);
+}
+
+fn gather_tool_at(
+    sorted: &[(usize, u64, usize)],
+    mid: usize,
+    tool: usize,
+    radius: usize,
+    out: &mut Vec<usize>,
+) {
+    let lo = mid.saturating_sub(radius);
+    let hi = (mid + radius + 1).min(sorted.len());
+    for &(t, _, id) in &sorted[lo..hi] {
+        if t == tool {
+            out.push(id);
+        }
+    }
+}
+
+// First-improvement Or-opt (runs of 1..=3) and symmetric 2-opt with spatial
+// candidate lists and don't-look bits. Scales smoothly past 512 operations
+// without allocating an O(n²) transition matrix.
+fn improve(
+    machine: &Timing,
+    ops: &[Operation],
+    children: &Children,
+    spatial: &Spatial,
+    start_keys: &[[u64; 2]],
+    best: Route,
+) -> Result<Route, CncError> {
+    const WORK_BUDGET: usize = 600_000;
+    const MAX_SPAN: usize = 2_048;
+    const MAX_REV: usize = 256;
+    const RADIUS: usize = 8;
+    const EPS: f64 = 1e-9;
+
     let n = ops.len();
-    // Larger jobs compare the two spatial traversals directly. Neither
-    // an all-pairs table nor a quadratic relocation pass is affordable.
-    if n > LOCAL_SEARCH_LIMIT {
-        return Ok(best);
+    let end_keys: Vec<[u64; 2]> = ops.iter().map(|op| spatial.keys(machine, op.end)).collect();
+    let mut k0_pairs: Vec<(u64, usize)> = (0..n).map(|i| (start_keys[i][0], i)).collect();
+    k0_pairs.sort_unstable();
+    let by_k0: Vec<usize> = k0_pairs.iter().map(|&(_, i)| i).collect();
+    let mut rank0 = vec![0usize; n];
+    for (r, &id) in by_k0.iter().enumerate() {
+        rank0[id] = r;
     }
-    let mut children = vec![Vec::new(); n];
-    for (i, op) in ops.iter().enumerate() {
-        for &p in &op.after {
-            children[p].push(i);
-        }
+
+    let mut k1_pairs: Vec<(u64, usize)> = (0..n).map(|i| (start_keys[i][1], i)).collect();
+    k1_pairs.sort_unstable();
+    let by_k1: Vec<usize> = k1_pairs.iter().map(|&(_, i)| i).collect();
+    let mut rank1 = vec![0usize; n];
+    for (r, &id) in by_k1.iter().enumerate() {
+        rank1[id] = r;
     }
-    let mut links = vec![vec![0.; n + 1]; n + 1];
-    for (i, row) in links.iter_mut().enumerate() {
-        for (j, next) in ops.iter().enumerate() {
-            row[j] = transition(machine, ops.get(i), next);
-        }
+
+    let mut by_tool: Vec<(usize, u64, usize)> =
+        (0..n).map(|i| (ops[i].tool, start_keys[i][0], i)).collect();
+    by_tool.sort_unstable();
+    let mut rank_tool = vec![0usize; n];
+    for (r, &(_, _, id)) in by_tool.iter().enumerate() {
+        rank_tool[id] = r;
     }
-    for _ in 0..(600_000 / (n * n)).clamp(2, 64) {
-        let order = &best.order;
-        let mut pos = vec![0; n];
-        for (p, &i) in order.iter().enumerate() {
-            pos[i] = p;
-        }
-        let before = |p: usize| if p == 0 { n } else { order[p - 1] };
-        let at = |p: usize| order.get(p).copied().unwrap_or(n);
-        let mut gain = 0.;
-        let mut selected = None;
+
+    let link = |a: usize, b: usize| -> f64 {
+        if b == n { 0. } else { transition(machine, (a < n).then(|| &ops[a]), &ops[b]) }
+    };
+
+    let mut order = best.order.clone();
+    let mut pos = vec![0usize; n];
+    for (p, &id) in order.iter().enumerate() {
+        pos[id] = p;
+    }
+    // edge_before[p] caches link(before(p), at(p)) for p in 0..=n.
+    let mut edge_before = vec![0.; n + 1];
+    for p in 0..n {
+        let prev = if p == 0 { n } else { order[p - 1] };
+        edge_before[p] = link(prev, order[p]);
+    }
+
+    let mut active = vec![true; n + 1];
+    let mut base_nbrs = Vec::with_capacity(RADIUS * 8);
+    let mut neighbors = Vec::with_capacity(RADIUS * 16);
+    let mut seen = vec![0u32; n + 1];
+    let mut stamp = 0u32;
+    let mut work = 0usize;
+    let mut changed = false;
+
+    'sweeps: loop {
+        let mut sweep_improved = false;
         for first in 0..n {
+            if work >= WORK_BUDGET {
+                break 'sweeps;
+            }
+            let b = order[first];
+            if !active[b] {
+                continue;
+            }
+            let mut moved = false;
+            if n > 128 {
+                base_nbrs.clear();
+                gather_at(&by_k0, rank0[b], RADIUS, &mut base_nbrs);
+                gather_at(&by_k1, rank1[b], RADIUS, &mut base_nbrs);
+                gather_tool_at(&by_tool, rank_tool[b], ops[b].tool, RADIUS, &mut base_nbrs);
+            }
+            // Or-opt: relocate a block of 1..=3 operations to its best DAG-legal position.
             for end in first + 1..=(first + 3).min(n) {
                 let mut lo = 0;
                 let mut hi = n;
@@ -296,38 +464,163 @@ fn improve(machine: &Timing, ops: &[Operation], mut best: Route) -> Result<Route
                             lo = lo.max(pos[p] + 1);
                         }
                     }
-                    for &c in &children[id] {
+                    for &c in children.of(id) {
                         if pos[c] >= end {
                             hi = hi.min(pos[c]);
                         }
                     }
                 }
-                let (a, b, c, d) = (before(first), at(first), before(end), at(end));
-                let saving = links[a][b] + links[c][d] - links[a][d];
-                for k in (lo..first).chain(end + 1..=hi) {
-                    let (u, v) = (before(k), at(k));
-                    let delta = saving + links[u][v] - links[u][b] - links[c][v];
-                    if delta > gain {
+                let a = if first == 0 { n } else { order[first - 1] };
+                let c = order[end - 1];
+                let d = order.get(end).copied().unwrap_or(n);
+                let saving = edge_before[first] + edge_before[end] - link(a, d);
+
+                let mut gain = EPS * (edge_before[first] + edge_before[end]).max(1.);
+                let mut best_k = None;
+                let mut eval = |k: usize| {
+                    work += 1;
+                    let u = if k == 0 { n } else { order[k - 1] };
+                    let v = order.get(k).copied().unwrap_or(n);
+                    let delta = saving + edge_before[k] - link(u, b) - link(c, v);
+                    let floor = gain.max(
+                        EPS * (edge_before[first] + edge_before[end] + edge_before[k]).max(1.),
+                    );
+                    if delta > floor {
                         gain = delta;
-                        selected = Some((first, end, k));
+                        best_k = Some(k);
                     }
+                };
+                if n <= 128 {
+                    for k in (lo..first).chain(end + 1..=hi) {
+                        eval(k);
+                    }
+                } else {
+                    stamp = stamp.wrapping_add(1);
+                    let span_lo = lo.max(first.saturating_sub(MAX_SPAN));
+                    let span_hi = hi.min(end.saturating_add(MAX_SPAN));
+                    neighbors.clear();
+                    neighbors.extend_from_slice(&base_nbrs);
+                    if c != b || end_keys[c] != start_keys[c] {
+                        let m0 = k0_pairs.partition_point(|&(k, _)| k < end_keys[c][0]);
+                        let m1 = k1_pairs.partition_point(|&(k, _)| k < end_keys[c][1]);
+                        gather_at(&by_k0, m0, RADIUS, &mut neighbors);
+                        gather_at(&by_k1, m1, RADIUS, &mut neighbors);
+                    }
+                    let mut try_k = |k: usize| {
+                        if k >= span_lo
+                            && k <= span_hi
+                            && (k < first || k > end)
+                            && seen[k] != stamp
+                        {
+                            seen[k] = stamp;
+                            eval(k);
+                        }
+                    };
+                    for &nbr in &neighbors {
+                        let p = pos[nbr];
+                        try_k(p);
+                        try_k(p + 1);
+                    }
+                    try_k(span_lo);
+                    try_k(span_hi);
+                }
+                if let Some(k) = best_k {
+                    let u = if k == 0 { n } else { order[k - 1] };
+                    let v = order.get(k).copied().unwrap_or(n);
+                    let (lo_rot, hi_rot) = if k < first {
+                        order[k..end].rotate_right(end - first);
+                        (k, end)
+                    } else {
+                        order[first..k].rotate_left(end - first);
+                        (first, k)
+                    };
+                    for p in lo_rot..hi_rot {
+                        pos[order[p]] = p;
+                    }
+                    for p in lo_rot..=hi_rot.min(n - 1) {
+                        let prev = if p == 0 { n } else { order[p - 1] };
+                        edge_before[p] = link(prev, order[p]);
+                    }
+                    work += hi_rot - lo_rot;
+                    for id in [a, b, c, d, u, v] {
+                        active[id] = true;
+                    }
+                    moved = true;
+                    changed = true;
+                    sweep_improved = true;
+                    break;
                 }
             }
+            // Symmetric 2-opt: reverse a closed/point sub-path with no internal edges.
+            if !moved && first + 2 < n {
+                let a = b;
+                let next_op = order[first + 1];
+                let edge_ab = edge_before[first + 1];
+                neighbors.clear();
+                if end_keys[a] == start_keys[a] {
+                    gather_at(&by_k0, rank0[a], RADIUS, &mut neighbors);
+                    gather_at(&by_k1, rank1[a], RADIUS, &mut neighbors);
+                } else {
+                    let m0 = k0_pairs.partition_point(|&(k, _)| k < end_keys[a][0]);
+                    let m1 = k1_pairs.partition_point(|&(k, _)| k < end_keys[a][1]);
+                    gather_at(&by_k0, m0, RADIUS, &mut neighbors);
+                    gather_at(&by_k1, m1, RADIUS, &mut neighbors);
+                }
+                let mut gain = EPS * edge_ab.max(1.);
+                let mut best_j = None;
+                for &nbr in &neighbors {
+                    let j = pos[nbr];
+                    if j <= first + 1 || j - first > MAX_REV {
+                        continue;
+                    }
+                    work += 1;
+                    let c = order[j];
+                    let d = order.get(j + 1).copied().unwrap_or(n);
+                    let delta = edge_ab + edge_before[j + 1] - link(a, c) - link(next_op, d);
+                    let floor = gain.max(EPS * (edge_ab + edge_before[j + 1]).max(1.));
+                    if delta > floor
+                        && order[first + 1..=j].iter().all(|&id| {
+                            ops[id].start == ops[id].end
+                                && ops[id].after.iter().all(|&p| pos[p] <= first)
+                        })
+                    {
+                        gain = delta;
+                        best_j = Some(j);
+                    }
+                }
+                if let Some(j) = best_j {
+                    let c = order[j];
+                    let d = order.get(j + 1).copied().unwrap_or(n);
+                    order[first + 1..=j].reverse();
+                    for p in first + 1..=j {
+                        pos[order[p]] = p;
+                    }
+                    for p in first + 1..=(j + 1).min(n - 1) {
+                        edge_before[p] = link(order[p - 1], order[p]);
+                    }
+                    work += j - first;
+                    for id in [a, next_op, c, d] {
+                        active[id] = true;
+                    }
+                    moved = true;
+                    changed = true;
+                    sweep_improved = true;
+                }
+            }
+            if !moved {
+                active[order[first]] = false;
+            }
         }
-        let Some((first, end, k)) = selected else { break };
-        let mut next = best.order.clone();
-        if k < first {
-            next[k..end].rotate_right(end - first);
-        } else {
-            next[first..k].rotate_left(end - first);
-        }
-        let candidate = score(machine, ops, next, false)?;
-        if candidate.total_seconds >= best.total_seconds {
+        if !sweep_improved {
             break;
         }
-        best = candidate;
     }
-    Ok(best)
+
+    if !changed {
+        return Ok(best);
+    }
+    let candidate = score(machine, ops, order, false)?;
+    Ok(std::cmp::min_by(candidate, best, |a, b| a.total_seconds.total_cmp(&b.total_seconds)))
 }
 
 pub(super) fn schedule(machine: &Timing, ops: &[Operation]) -> Result<Route, CncError> {
@@ -336,18 +629,28 @@ pub(super) fn schedule(machine: &Timing, ops: &[Operation]) -> Result<Route, Cnc
     {
         return score(machine, ops, order, true);
     }
-    let (order, forced) = greedy(machine, ops, false)?;
+    let children = Children::new(ops);
+    let spatial = Spatial::new(machine, ops);
+    let start_keys: Vec<[u64; 2]> = ops.iter().map(|op| spatial.keys(machine, op.start)).collect();
+    let (order, forced) = greedy(machine, ops, &children, &spatial, &start_keys, false)?;
     let fast = score(machine, ops, order, false)?;
     // A single ready operation at every step proves the order is unique.
-    // No block move is legal, so there is no need for a transition matrix.
+    // No block move is legal, so there is no need for local search.
     if forced {
         return Ok(fast);
     }
-    let (grouped, _) = greedy(machine, ops, true)?;
+    let (grouped, _) = greedy(machine, ops, &children, &spatial, &start_keys, true)?;
     if fast.order == grouped {
-        return improve(machine, ops, fast);
+        return improve(machine, ops, &children, &spatial, &start_keys, fast);
     }
-    let fast = improve(machine, ops, fast)?;
-    let grouped = improve(machine, ops, score(machine, ops, grouped, false)?)?;
+    let fast = improve(machine, ops, &children, &spatial, &start_keys, fast)?;
+    let grouped = improve(
+        machine,
+        ops,
+        &children,
+        &spatial,
+        &start_keys,
+        score(machine, ops, grouped, false)?,
+    )?;
     Ok(if grouped.total_seconds < fast.total_seconds { grouped } else { fast })
 }

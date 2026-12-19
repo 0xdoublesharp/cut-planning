@@ -1,14 +1,18 @@
+/// <reference lib="esnext.disposable" />
 import type { OneDProblem, OneDSolution, Sheet2D, SheetLayout2D, Point2D, CurveSegment2D, IrregularProblem, IrregularSolution, TwoDProblem, TwoDSolution, Placement2D, TwoDOptions, CandidateOptions2D, IndexedSolution2D } from '@0xdoublesharp/bin-packing'
+export type { OneDProblem, OneDSolution, Sheet2D, SheetLayout2D, Point2D, CurveSegment2D, IrregularProblem, IrregularSolution, TwoDProblem, TwoDSolution, Placement2D, TwoDOptions, CandidateOptions2D, IndexedSolution2D }
 // ---------------------------------------------------------------------------
 // Cut planning
 // ---------------------------------------------------------------------------
+// Note: Integer area and count fields exceeding Number.MAX_SAFE_INTEGER
+// (2^53 - 1) lose precision when serialized through JSON numbers.
 
 export type CutPlanPreset1D = 'chop_saw'
 
 export interface CutPlanOptions1D {
   preset?: CutPlanPreset1D
-  cut_cost?: number
-  fence_reset_cost?: number
+  cut_cost?: number | null
+  fence_reset_cost?: number | null
 }
 
 export interface EffectiveCosts1D {
@@ -40,11 +44,11 @@ export type CutPlanPreset2D = 'table_saw' | 'panel_saw' | 'cnc_router'
 
 export interface CutPlanOptions2D {
   preset?: CutPlanPreset2D
-  cut_cost?: number
-  rotate_cost?: number
-  fence_reset_cost?: number
-  tool_up_down_cost?: number
-  travel_cost?: number
+  cut_cost?: number | null
+  rotate_cost?: number | null
+  fence_reset_cost?: number | null
+  tool_up_down_cost?: number | null
+  travel_cost?: number | null
 }
 
 export interface EffectiveCosts2D {
@@ -85,10 +89,10 @@ export interface CutPlanSolution2D {
   total_cost: number
 }
 
-export declare function plan1dCuts(problem: OneDProblem, solution: OneDSolution, options?: CutPlanOptions1D): CutPlanSolution1D
-export declare function plan2dCuts(solution: TwoDSolution, options?: CutPlanOptions2D): CutPlanSolution2D
-export declare function plan1d_cuts(problem: OneDProblem, solution: OneDSolution, options?: CutPlanOptions1D): CutPlanSolution1D
-export declare function plan2d_cuts(solution: TwoDSolution, options?: CutPlanOptions2D): CutPlanSolution2D
+export declare function plan1dCuts(problem: OneDProblem, solution: OneDSolution, options?: CutPlanOptions1D | null): CutPlanSolution1D
+export declare function plan2dCuts(solution: TwoDSolution, options?: CutPlanOptions2D | null): CutPlanSolution2D
+export declare function plan1d_cuts(problem: OneDProblem, solution: OneDSolution, options?: CutPlanOptions1D | null): CutPlanSolution1D
+export declare function plan2d_cuts(solution: TwoDSolution, options?: CutPlanOptions2D | null): CutPlanSolution2D
 // Workpiece-aware saw planner, schema version 1.
 /** Geometry only; packing-result layouts are structurally compatible. */
 export interface SawLayout2D {
@@ -274,6 +278,7 @@ export interface SheetStream<T, S = { sheet_count: number }> extends Iterable<T>
   nextSheet(): T | null;
   cancel(): void;
   dispose(): void;
+  [Symbol.dispose](): void;
 }
 export interface JobPlan {
   packing: IndexedSolution2D;

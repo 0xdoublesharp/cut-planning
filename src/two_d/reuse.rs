@@ -20,6 +20,7 @@ use super::{TwoDAlgorithm, TwoDOptions, TwoDProblem, TwoDSolution, solve_2d_inde
 
 /// One indexed future demand. Names are unnecessary because indices preserve identity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ForecastPart2D {
     /// Finished width, 1 through 2^30 input units.
     pub width: u32,
@@ -35,6 +36,7 @@ pub struct ForecastPart2D {
 
 /// Explicit user-supplied forecast. An empty forecast has zero value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ReuseForecast2D {
     /// At most 64 shapes and 4096 total pieces. Zero weights consume no offcuts.
     pub demands: Vec<ForecastPart2D>,
@@ -42,7 +44,7 @@ pub struct ReuseForecast2D {
 
 /// Bounded controls and optional material ceilings for the opt-in API.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ReuseOptions2D {
     /// Top-level solves including the requested baseline, 1 through 8.
     /// Auto and multistart may internally run several bounded strategies.
@@ -433,7 +435,7 @@ pub fn solve_2d_with_reuse(
     let baseline_sheet_count = solution.sheet_count;
     let baseline_material_cost = solution.total_cost;
     let effective = ReuseOptions2D {
-        max_sheet_count: Some(reuse.max_sheet_count.unwrap_or(baseline_sheet_count)),
+        max_sheet_count: Some(reuse.max_sheet_count.unwrap_or(baseline_sheet_count).min(32)),
         max_material_cost: Some(reuse.max_material_cost.unwrap_or(baseline_material_cost)),
         ..reuse.clone()
     };

@@ -296,11 +296,15 @@ fn plan_sheet(
 ) -> Result<NestedSheet, CncError> {
     let mut paths = Vec::new();
     let mut placement_indices = Vec::new();
+    let mut component_ids = Vec::new();
     let mut holes = Vec::new();
     let mut exteriors = Vec::new();
+    let mut next_component = 0usize;
     for (i, p) in layout.placements.iter().enumerate() {
         let row = p.demand_index;
         for component in &problem.demands[row].shape.components {
+            let comp = next_component;
+            next_component += 1;
             let start = paths.len();
             for ring in component.holes.iter().chain([&component.exterior]) {
                 let points = project(ring, p, scale)?;
@@ -313,17 +317,21 @@ fn plan_sheet(
                 };
                 if id == start + component.holes.len() {
                     path.after.extend(start..id);
-                    exteriors.push(id);
+                    exteriors.push(rstar::primitives::GeomWithData::new(
+                        [i64::from(path.points[0][0]), i64::from(path.points[0][1])],
+                        id,
+                    ));
                 } else {
                     holes.push(id);
                 }
                 paths.push(path);
                 placement_indices.push(i);
+                component_ids.push(comp);
             }
         }
     }
     // Only exterior witnesses in the pocket bounding box can be inside.
-    exteriors.sort_unstable_by_key(|&i| (paths[i].points[0][0], i));
+    let index = rstar::RTree::bulk_load(exteriors);
     let mut edges: usize = paths.iter().map(|p| p.after.len()).sum();
     for hole in holes {
         let (mut lo, mut hi) = ([u32::MAX; 2], [0; 2]);
@@ -333,15 +341,18 @@ fn plan_sheet(
                 hi[axis] = hi[axis].max(point[axis]);
             }
         }
-        let begin = exteriors.partition_point(|&i| paths[i].points[0][0] < lo[0]);
-        let end = exteriors.partition_point(|&i| paths[i].points[0][0] <= hi[0]);
-        for &outer in &exteriors[begin..end] {
-            if !(lo[1]..=hi[1]).contains(&paths[outer].points[0][1]) {
-                continue;
-            }
-            if !paths[outer].after.contains(&hole)
-                && inside(paths[outer].points[0], &paths[hole].points)
-            {
+        let bounds = rstar::AABB::from_corners(
+            [i64::from(lo[0]), i64::from(lo[1])],
+            [i64::from(hi[0]), i64::from(hi[1])],
+        );
+        let mut candidates: Vec<usize> = index
+            .locate_in_envelope_intersecting(bounds)
+            .map(|entry| entry.data)
+            .filter(|&outer| component_ids[outer] != component_ids[hole])
+            .collect();
+        candidates.sort_unstable();
+        for outer in candidates {
+            if inside(paths[outer].points[0], &paths[hole].points) {
                 edges += 1;
                 check_dependencies(edges)?;
                 paths[hole].after.push(outer);

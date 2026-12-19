@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::cut_plan::{CutPlanError, Result};
+use crate::cut_plan::{CutPlanError, Result, validate_cost};
 
 pub use super::geometry::CutAxis;
 use super::geometry::{CutTreeNode, slicing_tree};
@@ -37,7 +37,7 @@ pub struct EffectiveCosts2D {
     pub rotate_cost: f64,
     /// Cost of moving the fence to a new position (table/panel saw only).
     pub fence_reset_cost: f64,
-    /// Cost of a tool-up or tool-down transition (CNC only).
+    /// Cost of one plunge-and-retract cycle (counted by `num_tool_ups`, CNC only).
     pub tool_up_down_cost: f64,
     /// Cost per unit of tool travel (CNC only).
     pub travel_cost: f64,
@@ -45,6 +45,7 @@ pub struct EffectiveCosts2D {
 
 /// Options controlling how `plan_cuts` scores a 2D plan.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct CutPlanOptions2D {
     /// Cost preset. Defaults to [`CutPlanPreset2D::TableSaw`].
     #[serde(default)]
@@ -101,7 +102,8 @@ pub enum CutStep2D {
     /// Lower the tool onto the workpiece (CNC router only).
     ToolDown,
     /// Travel to a new coordinate with the tool up (CNC router only).
-    /// The start of the travel is the previous step's endpoint.
+    /// The start of the travel is the previous step's endpoint, or `(0, 0)`
+    /// when this is the first step.
     Travel {
         /// Destination x-coordinate.
         to_x: u32,
@@ -148,10 +150,16 @@ pub struct CutPlanSolution2D {
 
 /// Generate a cut plan for a finished 2D solution.
 ///
+/// This is a lightweight geometric scorer that does not model saw blade kerf,
+/// physical stop settings, or tool calibration. For physical saw schedules use
+/// [`crate::two_d::saw_plan::plan_saw_cuts`], and for calibrated CNC routing
+/// use [`crate::two_d::cnc::plan_route`] or [`crate::two_d::cnc::plan_contours`].
+///
 /// # Errors
 ///
 /// Returns [`CutPlanError::InvalidOptions`] if any cost override is
-/// negative, NaN, or infinite, the aggregate cost overflows, or a placement
+/// negative, NaN, or infinite, `solution.sheet_count` disagrees with
+/// `solution.layouts.len()`, the aggregate cost overflows, or a placement
 /// overlaps another part, has invalid dimensions, or exceeds every
 /// possible edge allowance for the sheet. Returns
 /// [`CutPlanError::NonGuillotineNotCuttable`] if the preset requires a
@@ -159,6 +167,9 @@ pub struct CutPlanSolution2D {
 /// is not guillotine-compatible.
 pub fn plan_cuts(solution: &TwoDSolution, options: &CutPlanOptions2D) -> Result<CutPlanSolution2D> {
     let effective_costs = resolve_costs(options)?;
+    if solution.sheet_count != solution.layouts.len() {
+        return Err(CutPlanError::InvalidOptions("sheet count disagrees with layouts".into()));
+    }
 
     let mut sheet_plans = Vec::with_capacity(solution.layouts.len());
     let mut total_cost = 0.0_f64;
@@ -181,6 +192,16 @@ fn plan_sheet(
     preset: CutPlanPreset2D,
     costs: &EffectiveCosts2D,
 ) -> Result<SheetCutPlan2D> {
+    if layout.placements.len() == 1 {
+        let p = &layout.placements[0];
+        if u64::from(p.x) + u64::from(p.width) > u64::from(layout.width)
+            || u64::from(p.y) + u64::from(p.height) > u64::from(layout.height)
+        {
+            return Err(CutPlanError::InvalidOptions(
+                "single placement exceeds sheet dimensions".into(),
+            ));
+        }
+    }
     let (region_w, region_h) =
         layout.checked_extent().map_err(|error| CutPlanError::InvalidOptions(error.to_string()))?;
 
@@ -266,10 +287,10 @@ fn emit_guillotine_steps(
 
 /// Build a per-placement outline tool-path for a CNC router.
 ///
-/// Visits placements in nearest-neighbor order from (0, 0).  For each
-/// placement emits `ToolDown`, four `LineCut` steps tracing the rectangle
-/// outline, and `ToolUp`.  A `Travel` step is emitted (with `ToolUp`
-/// before it) whenever the router must move between placements.
+/// Visits placements in nearest-neighbor order starting at `(0, 0)` with the
+/// tool up. Emits `Travel` whenever the router must move to the next
+/// placement's origin, followed by `ToolDown`, four `LineCut` steps tracing
+/// the rectangle outline, and `ToolUp`.
 fn emit_router_plan(
     index: usize,
     layout: &SheetLayout2D,
@@ -388,15 +409,6 @@ fn resolve_costs(options: &CutPlanOptions2D) -> Result<EffectiveCosts2D> {
     let travel_cost = validate_cost("travel_cost", options.travel_cost.unwrap_or(travel))?;
 
     Ok(EffectiveCosts2D { cut_cost, rotate_cost, fence_reset_cost, tool_up_down_cost, travel_cost })
-}
-
-fn validate_cost(name: &str, value: f64) -> Result<f64> {
-    if !value.is_finite() || value < 0.0 {
-        return Err(CutPlanError::InvalidOptions(format!(
-            "{name} must be a non-negative finite number, got {value}"
-        )));
-    }
-    Ok(value)
 }
 
 #[cfg(test)]

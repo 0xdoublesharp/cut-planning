@@ -5,12 +5,14 @@ Use `solveWithInventory(problem, inventory, workshop)` in JavaScript or
 Pass the material grade, thickness, grain, blade kerf, and the available
 rectangles. Each remnant needs a unique `id` below `next_id`.
 
-The planner tries matching remnants before purchasing new stock. It
-considers up to 32 stock types, including fresh sheets. Equal sizes
-share a row and keep their input order. The resulting `workshop` contains
-the saw guide. `consumed` identifies retired remnants. Save `available`
-and `next_id` together after accepting the plan. Forecasting leaves that
-inventory unchanged.
+The planner tries matching remnants before purchasing new stock. It ignores
+remnants whose shorter side is at most `2 * kerf` (and applies the same filter,
+together with `options.saw.min_usable_side`, when recovering new offcuts).
+Persisted remnants always disable `edge_kerf_relief`. Up to 32 stock types are
+considered, including fresh sheets. Equal sizes share a row and keep their input
+order. The resulting `workshop` contains the saw guide. `consumed` identifies
+retired remnants. Save `available` and `next_id` together after accepting the
+plan. Forecasting leaves that inventory unchanged.
 
 ## Forecast-aware recoverable offcuts
 
@@ -33,10 +35,11 @@ default to the baseline ceilings; explicit overrides can relax either, with
 inventory caps always hard. Equal forecast scores use the ordinary comparator.
 The baseline must admit a physical saw decomposition.
 
-Current jobs support eight stocks, 64 demands and 128 parts, beam width 1–32 and
-multistart runs 1–16. The rotation threshold is capped at eight; default seed is
-zero. `max_candidate_solves` is 1–8 and `max_future_parts` is 1–512. The
-largest stock area times quantity must fit in `u64`. Material ceilings and
-unsupported physical decompositions fail with `ReuseError2D`.
+Current jobs support eight stocks, 64 demands, 128 parts, and up to 32 sheets
+(matching `evaluate_reuse`), beam width 1–32 and multistart runs 1–16. The
+rotation threshold is capped at eight; default seed is zero.
+`max_candidate_solves` is 1–8 and `max_future_parts` is 1–512. The largest stock
+area times quantity must fit in `u64`. Material ceilings and unsupported
+physical decompositions fail with `ReuseError2D`.
 
 See [forecast evaluation](../../src/two_d/reuse.rs) and [option defaults](../reference.md).

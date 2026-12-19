@@ -17,7 +17,7 @@ use thiserror::Error;
 /// Distinct from [`BinPackingError`](crate::BinPackingError) so that
 /// callers using the solver but not the cut planner are unaffected.
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum CutPlanError {
     /// The caller selected a table-saw or panel-saw preset but the
@@ -38,3 +38,13 @@ pub enum CutPlanError {
 
 /// `Result` alias for cut-plan operations.
 pub type Result<T> = core::result::Result<T, CutPlanError>;
+
+#[cfg(any(feature = "one-d", feature = "two-d"))]
+pub(crate) fn validate_cost(name: &str, value: f64) -> Result<f64> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(CutPlanError::InvalidOptions(format!(
+            "{name} must be a non-negative finite number, got {value}"
+        )));
+    }
+    Ok(if value == 0.0 { 0.0 } else { value })
+}

@@ -1872,3 +1872,151 @@ fn free_stock_and_tiny_trim_do_not_create_phantom_remnants() {
     assert_eq!(plan.workshop.best.solution.total_cost, 0.);
     assert_eq!(plan.next_id, 1);
 }
+
+#[test]
+fn baseline_memoization_and_sub_kerf_pruning_solve_grid_over_long_rail() {
+    for (cols, rows, extra) in [(4u32, 4u32, 1u32), (5, 5, 2), (6, 6, 1)] {
+        let kerf = 3;
+        let mut parts: Vec<(u32, u32, u32, u32)> =
+            (0..rows * cols).map(|i| ((i % cols) * 103, (i / cols) * 103, 100, 100)).collect();
+        let grid_w = cols * 103 - kerf;
+        let grid_h = rows * 103 - kerf;
+        parts.push((0, grid_h + kerf, grid_w + extra, 100));
+        let job = layout_job(grid_w + 200, grid_h + kerf + 100, kerf, &parts);
+        let plan = plan_saw_cuts(&job, &SawPlanOptions2D::default()).expect("cuttable grid+rail");
+        assert!(plan.search.baseline_states < 200, "states={}", plan.search.baseline_states);
+        replay(&job, &plan);
+    }
+
+    // Grid paired with a pinwheel proves NonGuillotine quickly instead of hitting BaselineLimit.
+    let n = 5u32;
+    let h = 10 * n;
+    let mut parts: Vec<(u32, u32, u32, u32)> =
+        (0..n * n).map(|i| ((i % n) * 10, (i / n) * 10, 10, 10)).collect();
+    let x = 10 * n;
+    parts.extend([
+        (x, 0, 6, 4 * n),
+        (x + 6, 0, 4, 6 * n),
+        (x + 4, 6 * n, 6, 4 * n),
+        (x, 4 * n, 4, 6 * n),
+        (x + 4, 4 * n, 2, 2 * n),
+    ]);
+    let job = layout_job(x + 10, h, 0, &parts);
+    assert!(matches!(
+        plan_saw_cuts(&job, &SawPlanOptions2D::default()),
+        Err(SawPlanError2D::NonGuillotine { sheet_index: 0 })
+    ));
+}
+
+#[test]
+fn non_binding_stop_limits_preserve_inventory_remnant_reuse() {
+    use cut_planning::two_d::reuse::*;
+    let material = Material { grade: "ply".into(), thickness: 18, grain: Grain::None };
+    let problem = TwoDProblem {
+        sheets: vec![Sheet2D {
+            name: "stock".into(),
+            width: 1500,
+            height: 900,
+            cost: 1.0,
+            quantity: None,
+            kerf: 3,
+            edge_kerf_relief: false,
+        }],
+        demands: vec![
+            RectDemand2D {
+                name: "panel".into(),
+                width: 1000,
+                height: 600,
+                quantity: 1,
+                can_rotate: false,
+            },
+            RectDemand2D {
+                name: "small".into(),
+                width: 300,
+                height: 300,
+                quantity: 1,
+                can_rotate: false,
+            },
+        ],
+    };
+    let order = InventoryOrder {
+        material: material.clone(),
+        kerf: 3,
+        available: vec![
+            Remnant { id: 0, material: material.clone(), width: 300, height: 300 },
+            Remnant { id: 41, material: material.clone(), width: 1001, height: 600 },
+            Remnant { id: 42, material: material.clone(), width: 1040, height: 600 },
+        ],
+        next_id: 43,
+        forecast: Default::default(),
+    };
+    let opts = WorkshopOptions {
+        stops: StopLimits {
+            rip_fence: Some(100_000),
+            crosscut_stop: Some(100_000),
+            panel_stop: Some(100_000),
+        },
+        ..Default::default()
+    };
+    let plan = solve_with_inventory(&problem, &order, &opts).expect("free remnants suffice");
+    assert_eq!(plan.workshop.best.solution.total_cost, 0.0);
+    assert_eq!(plan.consumed, vec![42, 0]);
+
+    // Remnant-only with rotatable panel also succeeds with stop limits.
+    let mut remnant_only = problem.clone();
+    remnant_only.sheets.clear();
+    remnant_only.demands[0].can_rotate = true;
+    remnant_only.demands[0].width = 600;
+    remnant_only.demands[0].height = 1000;
+    let plan = solve_with_inventory(&remnant_only, &order, &opts).expect("remnant-only with stops");
+    assert_eq!(plan.consumed, vec![42, 0]);
+
+    // A tight stop limit that blocks every valid cut on a guillotine layout returns NoLayout.
+    let mut blocked = TwoDProblem {
+        sheets: vec![Sheet2D {
+            name: "s".into(),
+            width: 100,
+            height: 100,
+            cost: 1.0,
+            quantity: Some(1),
+            kerf: 0,
+            edge_kerf_relief: false,
+        }],
+        demands: vec![
+            RectDemand2D {
+                name: "a".into(),
+                width: 60,
+                height: 40,
+                quantity: 1,
+                can_rotate: false,
+            },
+            RectDemand2D {
+                name: "b".into(),
+                width: 40,
+                height: 60,
+                quantity: 1,
+                can_rotate: false,
+            },
+        ],
+    };
+    let tight = WorkshopOptions {
+        stops: StopLimits { rip_fence: Some(10), crosscut_stop: Some(10), panel_stop: None },
+        ..Default::default()
+    };
+    assert!(matches!(
+        solve_workshop(&blocked, Default::default(), &tight),
+        Err(SawPlanError2D::NoLayout)
+    ));
+    blocked.demands[0].width = 40;
+    assert!(matches!(
+        solve_workshop(&blocked, Default::default(), &tight),
+        Err(SawPlanError2D::NoLayout)
+    ));
+}
+
+#[test]
+fn saw_options_reject_unknown_json_fields() {
+    assert!(serde_json::from_str::<SawPlanOptions2D>(r#"{"unknown": true}"#).is_err());
+    assert!(serde_json::from_str::<SawWeights2D>(r#"{"unknown": 1.0}"#).is_err());
+    assert!(serde_json::from_str::<SawSearchLimits2D>(r#"{"unknown": 1}"#).is_err());
+}

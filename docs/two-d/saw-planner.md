@@ -32,7 +32,7 @@ When edge relief is enabled, a blade may extend beyond the current workpiece, wi
 
 Nonintrusive cuts can still leave an untrimmable margin when full kerf clearance is required. Baseline construction backtracks over these choices. A 13×12 sheet with kerf 2 and 4×4 parts at (0,0) and (7,6), for example, requires avoiding a vertical-first cut that strands a one-unit margin.
 
-Rust failures use the separate, non-exhaustive `SawPlanError2D`: invalid problem, options, mapping, geometry, non-guillotine layout, or baseline construction limit. Bindings throw an exception with the error message. `NonGuillotine` means the physical boundary-cut model could not finish that sheet. `BaselineLimit` means construction ran out of effort before obtaining a valid incumbent; it is not proof of infeasibility.
+Rust failures use the separate, non-exhaustive `SawPlanError2D`: invalid problem, options, mapping, geometry, non-guillotine layout, or baseline construction limit. Bindings throw an exception with the error message. `NonGuillotine` means the physical boundary-cut model could not finish that sheet. `NoLayout` means stop limits or workshop constraints prevented any valid schedule (unblocked non-guillotine geometry still reports `NonGuillotine` even when non-binding stop limits are set). `BaselineLimit` means construction ran out of effort before obtaining a valid incumbent; it is not proof of infeasibility.
 
 ## Objectives and search
 
@@ -44,9 +44,9 @@ Ties use weighted effort, cuts, total setups, rotations, handling, then stable c
 
 The deterministic algorithm:
 
-1. Construct a valid baseline with bounded depth-first backtracking over full-span cuts at finished boundaries. Score both retained reference edges without constructing successors, then try each geometric split lazily using its cheaper edge. Reference-edge choice affects effort but cannot change decomposition feasibility. Process sheets in input order.
-2. Reschedule the baseline tree's ready operations using actual incremental effort, allowing cross-sheet choices only when batching is enabled. Reconstruct only its known cuts and construct a successor only for the selected move. This produces a completed candidate before broader exploration on larger jobs.
-3. Run a beam search over ready workpieces, alternative decompositions and both reference edges. Keep the best completed schedule under the selected objective's full tie-breaking rules.
+1. Construct a valid baseline with piece-wise iterative depth-first backtracking over full-span cuts at finished boundaries, pruning sub-kerf margins when edge kerf relief is disabled and memoizing infeasible rectangles per sheet so failure in one sibling never re-explores alternative trees for a completed sibling. Score both retained reference edges without constructing successors, then try each geometric split lazily using its cheaper edge. Reference-edge choice affects effort but cannot change decomposition feasibility. Process sheets in input order.
+2. Reschedule the baseline tree's ready operations using actual incremental effort, allowing cross-sheet choices only when batching is enabled. Reconstruct only its known cuts and construct a successor only for the selected move. When budget allows and a sheet has outer waste margins around multiple parts, a second baseline construction pass prioritizing outer trims is also scheduled against the remaining optimization budget.
+3. Run a beam search over ready workpieces, alternative decompositions and both reference edges (with canonical dominance pruning in sequential mode). Keep the best completed schedule under the selected objective's full tie-breaking rules.
 
 The baseline remains an incumbent. For weighted effort, the result's score cannot exceed `baseline_effort_score`. For the other objectives, the guarantee is lexicographic: a lower primary count may legitimately have higher effort. Abandoned partial states never replace a completed schedule.
 

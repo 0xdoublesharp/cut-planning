@@ -226,7 +226,9 @@ fn project_ring<const EMIT: bool>(
         let expected = options.convert(length(previous, end(&s)));
         let lost = (length(from, to) - expected).abs();
         let tolerance = 1e-9 * expected.max(options.convert(1.));
-        if (previous != end(&s) && from == to) || lost > tolerance {
+        if (previous != end(&s) && from == to)
+            || lost.partial_cmp(&tolerance).is_none_or(std::cmp::Ordering::is_gt)
+        {
             return Err(CncError::Geometry(format!("segment {i} lost precision by {lost}")));
         }
         let source_start = previous;
@@ -248,7 +250,9 @@ fn project_ring<const EMIT: bool>(
             if !radius.is_finite()
                 || radius == 0.
                 || delta == 0.
-                || mismatch > 1e-9 * radius.max(options.convert(1.))
+                || mismatch
+                    .partial_cmp(&(1e-9 * radius.max(options.convert(1.))))
+                    .is_none_or(std::cmp::Ordering::is_gt)
             {
                 return Err(CncError::Geometry(format!(
                     "invalid arc {i}, radius mismatch {mismatch}"
@@ -356,30 +360,37 @@ fn schedule(
     }
     let mut timing = Timing::new(machine, profile)?;
     timing.axes = Some(&axes);
-    let mut choices = Vec::with_capacity(paths.len());
+    let has_tool_choice = paths
+        .iter()
+        .any(|path| tools[layout.placements[path.placement_index].demand_index].len() > 1);
     let mut ops = Vec::with_capacity(paths.len());
     for path in paths.iter() {
         let start = [
             axes[0].partition_point(|&x| x < path.start.x) as u32,
             axes[1].partition_point(|&y| y < path.start.y) as u32,
         ];
-        let allowed = &tools[layout.placements[path.placement_index].demand_index];
-        let group: Vec<_> = allowed
-            .iter()
-            .map(|&tool| Operation {
-                tool,
-                start,
-                end: start,
-                distance: path.distance,
-                after: vec![],
-            })
-            .collect();
-        ops.push(Operation { after: path.after.clone(), ..group[0].clone() });
-        choices.push(group);
+        let tool = tools[layout.placements[path.placement_index].demand_index][0];
+        ops.push(Operation {
+            tool,
+            start,
+            end: start,
+            distance: path.distance,
+            after: path.after.clone(),
+        });
     }
     validate_operations(machine, &ops)?;
     let mut best = route::schedule(&timing, &ops)?;
-    if choices.iter().any(|c| c.len() > 1) {
+    if has_tool_choice {
+        let choices: Vec<Vec<Operation>> = paths
+            .iter()
+            .zip(&ops)
+            .map(|(path, op)| {
+                tools[layout.placements[path.placement_index].demand_index]
+                    .iter()
+                    .map(|&tool| Operation { tool, after: vec![], ..*op })
+                    .collect()
+            })
+            .collect();
         let mut trial = ops.clone();
         contours::select(&timing, &choices, &best.order, &mut trial);
         if trial != ops {

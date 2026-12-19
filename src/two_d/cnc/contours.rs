@@ -100,12 +100,13 @@ pub(super) fn select(
     order: &[usize],
     ops: &mut [Operation],
 ) {
-    let mut parents = Vec::with_capacity(order.len());
+    let mut offsets = Vec::with_capacity(order.len());
+    let mut parents = Vec::with_capacity(order.iter().map(|&id| options[id].len()).sum());
     let mut costs: Vec<f64> = Vec::with_capacity(64);
     let mut next = Vec::with_capacity(64);
     for (k, &id) in order.iter().enumerate() {
         next.clear();
-        let mut from = Vec::with_capacity(options[id].len());
+        offsets.push(parents.len());
         for op in &options[id] {
             let (prev, cost) = if k == 0 {
                 (0, route::transition(t, None, op))
@@ -119,10 +120,9 @@ pub(super) fn select(
             };
             next.push(cost + op.distance / t.machine.tools[op.tool].feed_per_minute * 60.);
             // At most eight approved tools times eight sampled entries.
-            from.push(prev as u8);
+            parents.push(prev as u8);
         }
         std::mem::swap(&mut costs, &mut next);
-        parents.push(from);
     }
     let Some((mut choice, _)) = costs.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)) else {
         return;
@@ -130,7 +130,7 @@ pub(super) fn select(
     for (k, &id) in order.iter().enumerate().rev() {
         let after = std::mem::take(&mut ops[id].after);
         ops[id] = Operation { after, ..options[id][choice].clone() };
-        choice = usize::from(parents[k][choice]);
+        choice = usize::from(parents[offsets[k] + choice]);
     }
 }
 
@@ -214,21 +214,23 @@ pub fn plan_contours(
         .collect();
     validate_operations(machine, &ops)?;
     let mut best = route::schedule(&timing, &ops)?;
-    for _ in 0..3 {
-        let mut trial = ops.clone();
-        select(&timing, &options, &best.order, &mut trial);
-        if trial == ops {
-            break;
+    if options.iter().any(|o| o.len() > 1) {
+        for _ in 0..3 {
+            let mut trial = ops.clone();
+            select(&timing, &options, &best.order, &mut trial);
+            if trial == ops {
+                break;
+            }
+            let fixed = route::score(&timing, &trial, best.order.clone(), false)?;
+            let optimized = route::schedule(&timing, &trial)?;
+            let candidate =
+                if fixed.total_seconds < optimized.total_seconds { fixed } else { optimized };
+            if candidate.total_seconds >= best.total_seconds {
+                break;
+            }
+            best = candidate;
+            ops = trial;
         }
-        let fixed = route::score(&timing, &trial, best.order.clone(), false)?;
-        let optimized = route::schedule(&timing, &trial)?;
-        let candidate =
-            if fixed.total_seconds < optimized.total_seconds { fixed } else { optimized };
-        if candidate.total_seconds >= best.total_seconds {
-            break;
-        }
-        best = candidate;
-        ops = trial;
     }
     let paths = groups
         .into_iter()

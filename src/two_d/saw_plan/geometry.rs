@@ -204,10 +204,23 @@ pub(super) fn split_at(job: &SawJob2D, piece: &Piece, cut: Cut) -> Option<Split>
             return None;
         }
     }
+    let stock = &job.problem.sheets[job.stock_indices[sheet]];
     let mut children = Vec::with_capacity(2);
     for (child_lo, child_hi, parts) in [(lo, start, low_parts), (end, hi, high_parts)] {
         if child_hi <= child_lo {
             continue;
+        }
+        // Without edge kerf relief, a part separated from a workpiece edge by
+        // 1..kerf units can never be freed by any subsequent valid through-cut.
+        if stock.kerf > 0 && !stock.edge_kerf_relief {
+            let stranded = |margin: u32| margin > 0 && margin < stock.kerf;
+            if parts.iter().any(|&i| {
+                let p = &job.layouts[sheet].placements[i];
+                let (p_lo, size) = if vertical { (p.x, p.width) } else { (p.y, p.height) };
+                stranded(p_lo - child_lo) || stranded(child_hi - p_lo - size)
+            }) {
+                return None;
+            }
         }
         let bounds = if vertical {
             SawRect2D { x: child_lo, width: child_hi - child_lo, ..b }

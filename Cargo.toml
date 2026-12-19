@@ -1,6 +1,6 @@
 [package]
 name = "cut-planning"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 repository = "https://github.com/0xdoublesharp/cut-planning"
 documentation = "https://docs.rs/cut-planning"
@@ -33,11 +33,11 @@ default = ["one-d", "two-d"]
 one-d = ["bin-packing/one-d"]
 two-d = ["bin-packing/two-d"]
 three-d = ["two-d", "bin-packing/three-d"]
-irregular = ["bin-packing/irregular", "dep:geo", "dep:rstar"]
+irregular = ["two-d", "bin-packing/irregular", "dep:geo", "dep:rstar"]
 parallel = ["bin-packing/parallel"]
 
 [dependencies]
-bin-packing = { version = "0.8.2", path = "../bin-packing/crates/bin-packing", default-features = false }
+bin-packing = { version = "0.9.0", path = "../bin-packing/crates/bin-packing", default-features = false }
 geo = { version = "0.34", default-features = false, optional = true }
 rstar = { version = "0.14", optional = true }
 serde = { version = "1", features = ["derive"] }

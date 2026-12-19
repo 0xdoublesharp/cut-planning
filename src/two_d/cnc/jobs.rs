@@ -229,12 +229,12 @@ impl Source<'_> {
             let mut profile = self.profile;
             let mut seconds = 0.;
             for (layout, rows) in packing.solution.layouts.iter().zip(&packing.demand_indices) {
-                let cost = if let Some(route) = cache.get(layout, rows, profile) {
+                let cost = if let Some((route, last_tool)) = cache.get(layout, rows, profile) {
                     let seconds = route.total_seconds;
-                    carry(&mut profile, cache.last_tool);
+                    carry(&mut profile, last_tool);
                     seconds
                 } else {
-                    self.sheet(layout, rows, &mut profile, cache)?.route.total_seconds
+                    self.score_sheet(layout, rows, &mut profile, cache)?
                 };
                 seconds += cost;
             }
@@ -261,18 +261,11 @@ impl Source<'_> {
         Ok(ranked)
     }
 
-    fn sheet(
-        &self,
-        layout: &SheetLayout2D,
-        rows: &[usize],
-        profile: &mut Option<MotionProfile>,
-        cache: &mut Cache,
-    ) -> Result<SheetPlan, CncError> {
+    fn expand(&self, layout: &SheetLayout2D, rows: &[usize]) -> Vec<Operation> {
         // The candidate passed preflight before any template expansion.
         let n = rows.iter().map(|&row| self.templates[row].len()).sum();
         let mut operations = Vec::with_capacity(n);
-        let mut placement_indices = Vec::with_capacity(n);
-        for (index, (part, &row)) in layout.placements.iter().zip(rows).enumerate() {
+        for (part, &row) in layout.placements.iter().zip(rows) {
             let base = operations.len();
             for op in &self.templates[row] {
                 operations.push(Operation {
@@ -282,10 +275,39 @@ impl Source<'_> {
                     tool: op.tool,
                     distance: op.distance,
                 });
-                placement_indices.push(index);
             }
         }
-        let route = if let Some(route) = cache.get(layout, rows, *profile) {
+        operations
+    }
+
+    fn score_sheet(
+        &self,
+        layout: &SheetLayout2D,
+        rows: &[usize],
+        profile: &mut Option<MotionProfile>,
+        cache: &mut Cache,
+    ) -> Result<f64, CncError> {
+        let operations = self.expand(layout, rows);
+        let timing = Timing::new(self.machine, profile.unwrap_or_default())?;
+        let route = route::schedule(&timing, &operations)?;
+        cache.save(layout, rows, *profile, &route, &operations);
+        carry(profile, route.order.last().map(|&i| operations[i].tool));
+        Ok(route.total_seconds)
+    }
+
+    fn sheet(
+        &self,
+        layout: &SheetLayout2D,
+        rows: &[usize],
+        profile: &mut Option<MotionProfile>,
+        cache: &mut Cache,
+    ) -> Result<SheetPlan, CncError> {
+        let operations = self.expand(layout, rows);
+        let mut placement_indices = Vec::with_capacity(operations.len());
+        for (index, &row) in rows.iter().enumerate() {
+            placement_indices.resize(placement_indices.len() + self.templates[row].len(), index);
+        }
+        let route = if let Some((route, _)) = cache.get(layout, rows, *profile) {
             route.clone()
         } else {
             let timing = Timing::new(self.machine, profile.unwrap_or_default())?;
@@ -304,7 +326,7 @@ fn carry(profile: &mut Option<MotionProfile>, tool: Option<usize>) {
     }
 }
 
-// A single-entry cache bounds lookup time and covers repeated production runs.
+// Byte-budgeted FIFO route cache covering repeated and alternating sheet patterns.
 // Templates, tooling and calibration are immutable for its entire lifetime.
 // Copy IDs and display labels have no effect on a route.
 type Key = (usize, u32, u32, u32, u32, bool);
@@ -316,17 +338,23 @@ fn keys<'a>(layout: &'a SheetLayout2D, rows: &'a [usize]) -> impl Iterator<Item 
         .map(|(p, &row)| (row, p.x, p.y, p.width, p.height, p.rotated))
 }
 
-struct Cache {
-    limit: usize,
+struct CacheEntry {
     incoming: Option<usize>,
     last_tool: Option<usize>,
     geometry: Box<[Key]>,
-    route: Option<Route>,
+    route: Route,
+    size: usize,
+}
+
+struct Cache {
+    limit: usize,
+    used: usize,
+    entries: VecDeque<CacheEntry>,
 }
 
 impl Cache {
     fn new(limit: usize) -> Self {
-        Self { limit, incoming: None, last_tool: None, geometry: Box::default(), route: None }
+        Self { limit, used: 0, entries: VecDeque::new() }
     }
 
     fn get(
@@ -334,12 +362,17 @@ impl Cache {
         layout: &SheetLayout2D,
         rows: &[usize],
         profile: Option<MotionProfile>,
-    ) -> Option<&Route> {
-        self.route.as_ref().filter(|_| {
-            self.incoming == profile.and_then(|p| p.mounted_tool)
-                && self.geometry.len() == rows.len()
-                && keys(layout, rows).eq(self.geometry.iter().copied())
-        })
+    ) -> Option<(&Route, Option<usize>)> {
+        let incoming = profile.and_then(|p| p.mounted_tool);
+        self.entries
+            .iter()
+            .rev()
+            .find(|e| {
+                e.incoming == incoming
+                    && e.geometry.len() == rows.len()
+                    && keys(layout, rows).eq(e.geometry.iter().copied())
+            })
+            .map(|e| (&e.route, e.last_tool))
     }
 
     fn save(
@@ -350,13 +383,24 @@ impl Cache {
         route: &Route,
         operations: &[Operation],
     ) {
-        let size = rows.len() * size_of::<Key>() + route.order.len() * size_of::<usize>();
-        if size <= self.limit {
-            self.incoming = profile.and_then(|p| p.mounted_tool);
-            self.last_tool = route.order.last().map(|&i| operations[i].tool);
-            self.geometry = keys(layout, rows).collect();
-            self.route = Some(route.clone());
+        const MAX_ENTRIES: usize = 64;
+        let size = size_of::<CacheEntry>()
+            + rows.len() * size_of::<Key>()
+            + route.order.len() * size_of::<usize>();
+        if size > self.limit {
+            return;
         }
+        while self.entries.len() >= MAX_ENTRIES || size > self.limit - self.used {
+            self.used -= self.entries.pop_front().map_or(0, |old| old.size);
+        }
+        self.used += size;
+        self.entries.push_back(CacheEntry {
+            incoming: profile.and_then(|p| p.mounted_tool),
+            last_tool: route.order.last().map(|&i| operations[i].tool),
+            geometry: keys(layout, rows).collect(),
+            route: route.clone(),
+            size,
+        });
     }
 }
 
@@ -808,5 +852,49 @@ mod tests {
             plan_contours(&machine, &[contour], Default::default()).expect_err("budget"),
             error
         );
+    }
+
+    #[test]
+    fn route_cache_respects_zero_limit_and_entry_cap() {
+        let route = Route {
+            order: vec![],
+            tool_changes: 0,
+            rapid_distance: 0.,
+            rapid_seconds: 0.,
+            cutting_seconds: 0.,
+            total_seconds: 0.,
+            exact_order: true,
+        };
+        let make_layout = |x: u32| SheetLayout2D {
+            sheet_name: "s".into(),
+            width: 100,
+            height: 100,
+            cost: 1.,
+            placements: vec![Placement2D {
+                name: "p".into(),
+                x,
+                y: 0,
+                width: 1,
+                height: 1,
+                rotated: false,
+            }],
+            used_area: 1,
+            waste_area: 9999,
+            kerf_area: 0,
+            largest_usable_drop_area: 0,
+            sum_sq_usable_drop_areas: 0,
+        };
+        let mut disabled = Cache::new(0);
+        let empty = SheetLayout2D { placements: vec![], ..make_layout(0) };
+        disabled.save(&empty, &[], None, &route, &[]);
+        assert!(disabled.entries.is_empty());
+
+        let mut bounded = Cache::new(1024 * 1024);
+        for x in 0..65u32 {
+            bounded.save(&make_layout(x), &[0], None, &route, &[]);
+        }
+        assert_eq!(bounded.entries.len(), 64);
+        assert!(bounded.get(&make_layout(0), &[0], None).is_none());
+        assert!(bounded.get(&make_layout(64), &[0], None).is_some());
     }
 }

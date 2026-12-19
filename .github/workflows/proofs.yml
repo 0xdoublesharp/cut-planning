@@ -3,6 +3,11 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - 'src/**/*.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'bindings/**'
       - 'proofs/**'
       - 'scripts/check-proofs.sh'
       - '.github/workflows/proofs.yml'
@@ -13,7 +18,10 @@ on:
     branches: [main]
     paths:
       - 'src/**/*.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'rust-toolchain.toml'
+      - 'bindings/**'
       - 'proofs/**'
       - 'scripts/check-proofs.sh'
       - '.github/workflows/proofs.yml'
@@ -39,7 +47,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: 0xdoublesharp/bin-packing
-          ref: v0.8.2
+          ref: v0.9.0
           path: bin-packing
           persist-credentials: false
       - name: Install pinned Lean toolchain

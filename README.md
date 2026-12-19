@@ -203,10 +203,10 @@ These checks do not establish that every schedule is optimal.
 
 ### Test coverage
 
-[![Rust lines 99.68%, branches 99.04%](https://img.shields.io/badge/Rust_0.2.0-99.68%25_lines_%C2%B7_99.04%25_branches-brightgreen)](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml)
+[![Rust lines 99.64%, branches 99.04%](https://img.shields.io/badge/Rust_0.3.0-99.64%25_lines_%C2%B7_99.04%25_branches-brightgreen)](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml)
 
-The 0.2.0 snapshot on macOS ARM64 covered 3,744 of 3,756 production Rust
-lines and 1,036 of 1,046 branches. [CI](.github/workflows/coverage.yml) checks both against a
+The 0.3.0 snapshot on macOS ARM64 covered 4,132 of 4,147 production Rust
+lines and 1,137 of 1,148 branches. [CI](.github/workflows/coverage.yml) checks both against a
 99% minimum with all features enabled. The [measurement](scripts/check-coverage.sh)
 excludes test code. JavaScript, WebAssembly, and browser checks run separately.
 

@@ -25,7 +25,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "bin-packing"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "geo",
  "rand",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "cut-planning"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocation-counter",
  "bin-packing",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "cut-planning-js"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cut-planning",
  "napi",

@@ -435,7 +435,16 @@ fn rank_layouts(
             let plan = match planned {
                 Ok(plan) => plan,
                 Err(e) => {
+                    let fatal = !batch
+                        && matches!(
+                            e,
+                            SawPlanError2D::NonGuillotine { .. }
+                                | SawPlanError2D::BaselineLimit { .. }
+                        );
                     failure.get_or_insert(e);
+                    if fatal {
+                        break;
+                    }
                     continue;
                 }
             };

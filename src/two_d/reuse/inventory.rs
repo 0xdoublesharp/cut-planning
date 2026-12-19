@@ -80,10 +80,21 @@ pub struct InventoryPlan {
     pub forecast: ReuseEvaluation2D,
 }
 
+fn fits_orientation(pw: u32, ph: u32, width: u32, height: u32, kerf: u32) -> bool {
+    remaining(width, pw, kerf, REMNANT_EDGE_RELIEF).is_some()
+        && remaining(height, ph, kerf, REMNANT_EDGE_RELIEF).is_some()
+}
+
 fn fits(d: &RectDemand2D, width: u32, height: u32, kerf: u32) -> bool {
-    let axis = |stock, part| remaining(stock, part, kerf, REMNANT_EDGE_RELIEF).is_some();
-    axis(width, d.width) && axis(height, d.height)
-        || d.can_rotate && axis(width, d.height) && axis(height, d.width)
+    fits_orientation(d.width, d.height, width, height, kerf)
+        || d.can_rotate && fits_orientation(d.height, d.width, width, height, kerf)
+}
+
+fn has_ambiguous_orientation(d: &RectDemand2D, width: u32, height: u32, kerf: u32) -> bool {
+    let check = |pw, ph| {
+        fits_orientation(pw, ph, width, height, 0) && !fits_orientation(pw, ph, width, height, kerf)
+    };
+    check(d.width, d.height) || d.can_rotate && check(d.height, d.width)
 }
 
 // A remnant can fit a small demand but strand a sub-kerf trim on a larger
@@ -95,14 +106,19 @@ fn schedule(
     options: &WorkshopOptions,
 ) -> Result<WorkshopPlan, SawPlanError2D> {
     let result = solve_workshop(lot, TwoDOptions::default(), options);
-    if !matches!(result, Err(SawPlanError2D::NonGuillotine { .. })) {
+    if !matches!(
+        result,
+        Err(SawPlanError2D::NonGuillotine { .. }
+            | SawPlanError2D::NoLayout
+            | SawPlanError2D::BaselineLimit { .. })
+    ) {
         return result;
     }
     let mut retry = lot.clone();
     let mut changed = false;
     for stock in &mut retry.sheets[fresh..] {
         let (w, h) = (stock.width, stock.height);
-        if lot.demands.iter().any(|d| fits(d, w, h, 0) && !fits(d, w, h, stock.kerf)) {
+        if lot.demands.iter().any(|d| has_ambiguous_orientation(d, w, h, stock.kerf)) {
             stock.quantity = Some(0);
             changed = true;
         }
@@ -223,8 +239,9 @@ pub fn solve_with_inventory(
             );
         }
     }
+    let consumed_set: BTreeSet<u32> = consumed.iter().copied().collect();
     let mut available: Vec<_> =
-        order.available.iter().filter(|r| !consumed.contains(&r.id)).cloned().collect();
+        order.available.iter().filter(|r| !consumed_set.contains(&r.id)).cloned().collect();
     let mut next_id = order.next_id;
     let mut drops = Vec::new();
     for piece in result.plan.workpieces.iter().filter(|p| p.usable_offcut) {

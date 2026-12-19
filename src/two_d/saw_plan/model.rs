@@ -105,7 +105,7 @@ pub enum SawObjective2D {
 
 /// Nonnegative finite effort units per operation, independent of material price.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SawWeights2D {
     /// One physical saw pass.
     pub cut: f64,
@@ -126,7 +126,7 @@ impl Default for SawWeights2D {
 
 /// Deterministic search controls. Zero optimization states returns the baseline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SawSearchLimits2D {
     /// Maximum generated optimization successors, at most 100,000.
     pub max_states: usize,
@@ -144,7 +144,7 @@ impl Default for SawSearchLimits2D {
 
 /// Opt-in saw planning options. Defaults use table-saw weighted effort.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SawPlanOptions2D {
     /// Supported machine and accessory model.
     pub machine: SawMachine2D,

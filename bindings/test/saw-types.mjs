@@ -22,6 +22,6 @@ for (const [name, runtime] of targets) {
     source += `export const ${name}${i}: ${name}Plan = ${JSON.stringify(api.plan2dSawCuts(job), null, 2)};\n`;
   }
 }
-const output = join(tmpdir(), 'bin-packing-saw-runtime-types.ts');
+const output = join(tmpdir(), 'cut-planning-saw-runtime-types.ts');
 await writeFile(output, source);
 console.log(output);

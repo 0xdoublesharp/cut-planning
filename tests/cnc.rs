@@ -1167,3 +1167,164 @@ fn rejected_sheet_does_not_hide_a_legal_candidate_or_a_cycle() {
     .expect("by count");
     assert_eq!(by_count, [plan]);
 }
+
+#[test]
+fn large_route_local_search_avoids_512_cliff_and_preserves_dag() {
+    use cut_planning::two_d::cnc::{Contour, MotionProfile, plan_contours};
+    let mut state = 123456789u64;
+    let mut next = |bound: u32| -> u32 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((state >> 33) % u64::from(bound)) as u32
+    };
+    let n = 600usize;
+    let ops: Vec<Operation> = (0..n)
+        .map(|i| {
+            let x = next(2400);
+            let y = next(1200);
+            let asym = i % 7 == 0;
+            Operation {
+                tool: i % 2,
+                start: [x, y],
+                end: if asym { [x + 15, y + 5] } else { [x, y] },
+                distance: 20.,
+                after: if i > 0 && i % 11 == 0 { vec![i - 1] } else { vec![] },
+            }
+        })
+        .collect();
+    let m = Machine {
+        tools: vec![
+            Tool { feed_per_minute: 6000., clearance: 0 },
+            Tool { feed_per_minute: 4000., clearance: 0 },
+        ],
+        rapid_per_minute: 30_000.,
+        change_seconds: 8.,
+        engage_seconds: 0.5,
+    };
+    let route = plan_route(&m, &ops).expect("600 ops route");
+    assert_eq!(route.order.len(), n);
+    assert!(!route.exact_order);
+    let mut done = vec![false; n];
+    for &i in &route.order {
+        assert!(!done[i] && ops[i].after.iter().all(|&p| done[p]));
+        done[i] = true;
+    }
+    let contours: Vec<Contour> = (0..8)
+        .map(|i| Contour {
+            points: vec![[i * 10, 0], [i * 10 + 5, 0]],
+            closed: false,
+            reversible: false,
+            tools: vec![0],
+            after: vec![],
+            common_line: None,
+        })
+        .collect();
+    let cplan = plan_contours(&m, &contours, MotionProfile::default()).expect("single choice");
+    assert_eq!(cplan.paths.len(), 8);
+}
+
+#[test]
+fn cnc_cache_handles_alternating_patterns_and_eviction() {
+    use cut_planning::two_d::cnc::{CncOptions, MotionProfile, solve_cnc_with_options};
+    let p = TwoDProblem {
+        sheets: vec![Sheet2D {
+            name: "s".into(),
+            width: 100,
+            height: 100,
+            cost: 1.0,
+            quantity: None,
+            kerf: 0,
+            edge_kerf_relief: false,
+        }],
+        demands: vec![
+            RectDemand2D {
+                name: "a".into(),
+                width: 100,
+                height: 100,
+                quantity: 2,
+                can_rotate: false,
+            },
+            RectDemand2D {
+                name: "b".into(),
+                width: 60,
+                height: 60,
+                quantity: 2,
+                can_rotate: false,
+            },
+        ],
+    };
+    let m = machine(5.0);
+    let t = vec![vec![point(10, 0)], vec![point(20, 1)]];
+    let profile = Some(MotionProfile { mounted_tool: Some(0), ..Default::default() });
+    let tight = solve_cnc_with_options(
+        p.clone(),
+        Default::default(),
+        &CandidateOptions2D::default(),
+        &m,
+        &t,
+        profile,
+        CncOptions { cache_bytes: 300, ..Default::default() },
+    )
+    .expect("tight cache with eviction");
+    let uncached = solve_cnc_with_options(
+        p,
+        Default::default(),
+        &CandidateOptions2D::default(),
+        &m,
+        &t,
+        profile,
+        CncOptions { cache_bytes: 0, ..Default::default() },
+    )
+    .expect("uncached");
+    assert_eq!(tight.plan.total_seconds, uncached.plan.total_seconds);
+
+    // Huge change_seconds must not cause FP-cancellation oscillation or worsen local search.
+    let huge_machine = Machine {
+        tools: vec![
+            Tool { feed_per_minute: 60., clearance: 0 },
+            Tool { feed_per_minute: 60., clearance: 0 },
+        ],
+        rapid_per_minute: 60.,
+        change_seconds: 1e12,
+        engage_seconds: 0.,
+    };
+    let huge_ops: Vec<Operation> = (0..32)
+        .map(|i| Operation {
+            tool: i % 2,
+            start: [(i as u32) * 10, (i as u32 % 4) * 10],
+            end: [(i as u32) * 10, (i as u32 % 4) * 10],
+            distance: 0.,
+            after: vec![],
+        })
+        .collect();
+    let huge_route = plan_route(&huge_machine, &huge_ops).expect("huge change_seconds");
+    assert_eq!(huge_route.tool_changes, 1);
+}
+
+#[cfg(feature = "irregular")]
+#[test]
+fn precise_irregular_sheet_above_exact_limit_uses_physical_spatial_coords() {
+    use cut_planning::irregular::{IrregularProblem, solve_irregular};
+    use cut_planning::two_d::cnc::{MotionProfile, PrecisionOptions, plan_irregular_precise};
+    let rect = |w: f64| {
+        serde_json::json!({"components":[{"exterior":{"kind":"polygon","vertices":[
+            {"x":0,"y":0},{"x":w,"y":0},{"x":w,"y":w},{"x":0,"y":w}
+        ]}}]})
+    };
+    let problem: IrregularProblem = serde_json::from_value(serde_json::json!({
+        "bins": [{"name": "sheet", "shape": rect(200.), "quantity": 1}],
+        "demands": [{"name": "tile", "shape": rect(10.), "quantity": 25}]
+    }))
+    .expect("irregular problem");
+    let solution = solve_irregular(problem.clone(), Default::default()).expect("25 tiles");
+    let sheets = plan_irregular_precise(
+        &problem,
+        &solution,
+        &machine(5.),
+        &[vec![0]],
+        PrecisionOptions::default(),
+        MotionProfile::default(),
+    )
+    .expect("precise route > 20 ops");
+    assert_eq!(sheets[0].paths.len(), 25);
+    assert!(!sheets[0].route.exact_order);
+}

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::cut_plan::{CutPlanError, Result};
+use crate::cut_plan::{CutPlanError, Result, validate_cost};
 
 use super::{OneDProblem, OneDSolution, Stock1D, StockLayout1D};
 
@@ -28,6 +28,7 @@ pub struct EffectiveCosts1D {
 
 /// Options controlling how `plan_cuts` scores a 1D plan.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct CutPlanOptions1D {
     /// Cost preset. Defaults to [`CutPlanPreset1D::ChopSaw`].
     #[serde(default)]
@@ -47,9 +48,8 @@ pub enum CutStep1D {
     /// Make a cut at `position` units from the start of the bar,
     /// producing a piece named `piece_name`.
     Cut {
-        /// Absolute position of the cut in the bar's coordinate system
-        /// (not the cut length — the distance from the bar origin where
-        /// the blade enters).
+        /// Absolute position of the cut in the prepared bar's coordinate system
+        /// (measured after `Stock1D::trim` is removed, where the blade enters).
         position: u32,
         /// Name of the piece the cut produces.
         piece_name: String,
@@ -148,10 +148,6 @@ pub fn plan_cuts(
 // Match the cut multiset in O(rows + copies) without expanding source demand.
 // Repeated labels with different lengths remain distinct.
 fn validate_assignments(problem: &OneDProblem, solution: &OneDSolution) -> Result<()> {
-    // An empty plan is also used to obtain the resolved preset costs.
-    if solution.layouts.is_empty() && solution.unplaced.is_empty() {
-        return Ok(());
-    }
     let mut remaining = HashMap::new();
     for demand in &problem.demands {
         // Problem validation bounds the total quantity across all rows.
@@ -188,15 +184,6 @@ fn resolve_costs(options: &CutPlanOptions1D) -> Result<EffectiveCosts1D> {
     Ok(EffectiveCosts1D { cut_cost, fence_reset_cost })
 }
 
-fn validate_cost(name: &str, value: f64) -> Result<f64> {
-    if !value.is_finite() || value < 0.0 {
-        return Err(CutPlanError::InvalidOptions(format!(
-            "{name} must be a non-negative finite number, got {value}"
-        )));
-    }
-    Ok(value)
-}
-
 fn plan_bar(
     bar_index: usize,
     layout: &StockLayout1D,
@@ -213,19 +200,39 @@ fn plan_bar(
         return Err(invalid());
     }
     let capacity = stock.usable_length();
-    let mut steps = Vec::with_capacity(layout.cuts.len().saturating_add(1));
+    let total_len: u64 = layout.cuts.iter().map(|c| u64::from(c.length)).sum();
+    let total_kerf = u64::from(stock.kerf) * (layout.cuts.len() - 1) as u64;
+    let total_used = total_len + total_kerf;
+    if total_used > u64::from(capacity) {
+        return Err(invalid());
+    }
+
+    // Group identical lengths consecutively to avoid redundant stop resets.
+    // On an exact-fill bar the final drop needs no cut, so place a singleton
+    // length last when one exists to save an additional reset.
+    let mut ordered: Vec<&crate::one_d::CutAssignment1D> = layout.cuts.iter().collect();
+    ordered.sort_by_key(|c| std::cmp::Reverse(c.length));
+    if total_used == u64::from(capacity) && ordered.len() > 1 {
+        let mut counts = HashMap::<u32, usize>::new();
+        for cut in &ordered {
+            *counts.entry(cut.length).or_insert(0) += 1;
+        }
+        if let Some(pos) = ordered.iter().rposition(|c| counts[&c.length] == 1) {
+            let singleton = ordered.remove(pos);
+            ordered.push(singleton);
+        }
+    }
+
+    let mut steps = Vec::with_capacity(ordered.len().saturating_add(1));
     let mut num_cuts = 0_usize;
     let mut num_fence_resets = 0_usize;
     let mut last_reset: Option<u32> = None;
     let mut cursor = 0_u32;
 
-    for (index, cut) in layout.cuts.iter().enumerate() {
+    for (index, cut) in ordered.iter().enumerate() {
         let gap = if index == 0 { 0 } else { stock.kerf };
-        if u64::from(cursor) + u64::from(cut.length) + u64::from(gap) > u64::from(capacity) {
-            return Err(invalid());
-        }
         cursor = cursor.saturating_add(gap).saturating_add(cut.length);
-        if index + 1 == layout.cuts.len() && cursor == capacity {
+        if index + 1 == ordered.len() && cursor == capacity {
             break;
         }
 
@@ -289,7 +296,7 @@ mod tests {
             total_cost: 0.0,
             layouts: Vec::new(),
             stock_requirements: Vec::new(),
-            unplaced: Vec::new(),
+            unplaced: vec![crate::one_d::CutAssignment1D { name: "cut".to_string(), length: 10 }],
             metrics: SolverMetrics1D {
                 iterations: 0,
                 generated_patterns: 0,

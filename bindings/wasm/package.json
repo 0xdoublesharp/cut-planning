@@ -1,6 +1,6 @@
 {
   "name": "@0xdoublesharp/cut-planning-wasm",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Plan saw cuts, print cutting guides, reuse offcuts, and route CNC operations in browsers, workers, and Node.js with WebAssembly.",
   "homepage": "https://github.com/0xdoublesharp/cut-planning#readme",
   "bugs": {

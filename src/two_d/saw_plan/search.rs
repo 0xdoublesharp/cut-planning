@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::geometry::{Cut, Piece, Split, cut_candidates, split_at, splits};
@@ -248,9 +248,52 @@ fn cached_splits(job: &SawJob2D, piece: &Piece, cache: &mut SplitCache) -> Rc<Ve
 }
 
 struct BaselineFrame {
-    state: State,
+    piece_id: WorkpieceId2D,
+    base_state: State,
     choices: Vec<(Cut, ReferenceEdge2D, SawCounts2D)>,
     next: usize,
+    pending: Vec<WorkpieceId2D>,
+    active_choice: bool,
+}
+
+fn baseline_frame(
+    state: &State,
+    piece_id: WorkpieceId2D,
+    job: &SawJob2D,
+    o: &SawPlanOptions2D,
+    common_trim: bool,
+    stops: StopLimits,
+    stop_blocked: &mut bool,
+) -> BaselineFrame {
+    let piece_index = state.ready.binary_search_by_key(&piece_id, |p| p.id).unwrap_or(0);
+    let piece = &state.ready[piece_index];
+    let mut choices = Vec::new();
+    for cut in cut_candidates(job, piece) {
+        if let Some(best) = edges(piece, cut, o.machine, stops)
+            .map(|edge| (cut, edge, transition(state, piece_index, cut, edge, o).counts))
+            .min_by(|a, b| compare_counts(a.2, b.2, o))
+        {
+            choices.push(best);
+        } else if !*stop_blocked && split_at(job, piece, cut).is_some() {
+            *stop_blocked = true;
+        }
+    }
+    choices.sort_by(|a, b| compare_counts(a.2, b.2, o));
+    // An outer trim shared by every descendant costs one pass here. If we
+    // separate the strips first, every strip can need the same trim again.
+    // Reuse the ordinary partitioner and backtracking for narrow margins.
+    if common_trim && piece.parts.len() > 1 {
+        let bounds = occupied(job, piece);
+        choices.sort_by_key(|(cut, _, _)| !outer_trim(*cut, bounds));
+    }
+    BaselineFrame {
+        piece_id,
+        base_state: state.clone(),
+        choices,
+        next: 0,
+        pending: Vec::new(),
+        active_choice: false,
+    }
 }
 
 fn occupied(job: &SawJob2D, piece: &Piece) -> [u32; 4] {
@@ -273,66 +316,89 @@ fn outer_trim(cut: Cut, [left, top, right, bottom]: [u32; 4]) -> bool {
     }
 }
 
-// Iterative DFS attempts one split at a time. The opposite reference edge changes
-// effort but never geometric feasibility, so only the cheaper edge is needed here.
+// Piece-wise iterative DFS decomposes each workpiece independently and memoizes
+// infeasible rectangles per sheet so failure in one sibling never re-explores
+// alternative trees for a completed sibling.
 fn construct(
     start: &State,
     job: &SawJob2D,
     o: &SawPlanOptions2D,
     common_trim: bool,
     stops: StopLimits,
-) -> Result<(State, usize), SawPlanError2D> {
+    evaluated: &mut usize,
+) -> Result<State, SawPlanError2D> {
     let mut state = start.clone();
-    let mut stack: Vec<BaselineFrame> = Vec::new();
-    let mut evaluated = 0;
-    let mut current_sheet = state.ready.first().map_or(0, |p| p.id.sheet_index);
-    loop {
-        let Some(piece) = state.ready.first() else {
-            return Ok((state, evaluated));
-        };
-        if piece.id.sheet_index != current_sheet {
-            stack.clear();
-            current_sheet = piece.id.sheet_index;
-        }
-        let mut choices = Vec::new();
-        for cut in cut_candidates(job, piece) {
-            if let Some(best) = edges(piece, cut, o.machine, stops)
-                .map(|edge| (cut, edge, transition(&state, 0, cut, edge, o).counts))
-                .min_by(|a, b| compare_counts(a.2, b.2, o))
-            {
-                choices.push(best);
+    let roots: Vec<WorkpieceId2D> = start.ready.iter().map(|p| p.id).collect();
+    for root_id in roots {
+        let sheet_index = root_id.sheet_index;
+        let mut dead: BTreeSet<SawRect2D> = BTreeSet::new();
+        let mut stop_blocked = false;
+        let mut stack =
+            vec![baseline_frame(&state, root_id, job, o, common_trim, stops, &mut stop_blocked)];
+        while let Some(frame) = stack.last_mut() {
+            if frame.active_choice {
+                if let Some(child_id) = frame.pending.pop() {
+                    let next_frame = baseline_frame(
+                        &state,
+                        child_id,
+                        job,
+                        o,
+                        common_trim,
+                        stops,
+                        &mut stop_blocked,
+                    );
+                    stack.push(next_frame);
+                } else {
+                    stack.pop();
+                }
+                continue;
             }
-        }
-        choices.sort_by(|a, b| compare_counts(a.2, b.2, o));
-        // An outer trim shared by every descendant costs one pass here. If we
-        // separate the strips first, every strip can need the same trim again.
-        // Reuse the ordinary partitioner and backtracking for narrow margins.
-        if common_trim && piece.parts.len() > 1 {
-            let bounds = occupied(job, piece);
-            choices.sort_by_key(|(cut, _, _)| !outer_trim(*cut, bounds));
-        }
-        stack.push(BaselineFrame { state, choices, next: 0 });
-        loop {
-            let Some(frame) = stack.last_mut() else {
-                return Err(SawPlanError2D::NonGuillotine { sheet_index: current_sheet });
-            };
             if let Some(&(cut, edge, _)) = frame.choices.get(frame.next) {
-                if evaluated == o.search.baseline_max_states {
+                if *evaluated == o.search.baseline_max_states {
                     return Err(SawPlanError2D::BaselineLimit {
                         limit: o.search.baseline_max_states,
                     });
                 }
-                evaluated += 1;
+                *evaluated += 1;
                 frame.next += 1;
-                if let Some(split) = split_at(job, &frame.state.ready[0], cut) {
-                    state = apply(&frame.state, 0, &split, edge, job, o);
-                    break;
+                let piece_index = frame
+                    .base_state
+                    .ready
+                    .binary_search_by_key(&frame.piece_id, |p| p.id)
+                    .unwrap_or(0);
+                if let Some(split) = split_at(job, &frame.base_state.ready[piece_index], cut) {
+                    let mut kids: Vec<(usize, WorkpieceId2D)> = split
+                        .children
+                        .iter()
+                        .filter(|c| !c.parts.is_empty() && c.finished(job).is_none())
+                        .map(|c| (c.parts.len(), c.id))
+                        .collect();
+                    if kids.iter().any(|(_, id)| dead.contains(&id.bounds)) {
+                        continue;
+                    }
+                    state = apply(&frame.base_state, piece_index, &split, edge, job, o);
+                    // Solve the larger remaining piece first so repeated rips keep the active setup.
+                    kids.sort_by_key(|&(parts, id)| (parts, id));
+                    frame.pending = kids.into_iter().map(|(_, id)| id).collect();
+                    frame.active_choice = true;
                 }
             } else {
+                dead.insert(frame.piece_id.bounds);
                 stack.pop();
+                if let Some(parent) = stack.last_mut() {
+                    parent.active_choice = false;
+                    parent.pending.clear();
+                } else {
+                    return Err(if stop_blocked {
+                        SawPlanError2D::NoLayout
+                    } else {
+                        SawPlanError2D::NonGuillotine { sheet_index }
+                    });
+                }
             }
         }
     }
+    Ok(state)
 }
 
 fn record(
@@ -638,13 +704,8 @@ pub(super) fn plan_with_stops(
 ) -> Result<SawPlan2D, SawPlanError2D> {
     let (start, roots) = initial(job, o);
     let mut cache = SplitCache::default();
-    let (baseline, baseline_states) =
-        construct(&start, job, o, false, stops).map_err(|e| match e {
-            SawPlanError2D::NonGuillotine { .. } if stops != StopLimits::default() => {
-                SawPlanError2D::NoLayout
-            }
-            other => other,
-        })?;
+    let mut baseline_states = 0;
+    let baseline = construct(&start, job, o, false, stops, &mut baseline_states)?;
     let baseline_counts = baseline.counts;
     let baseline_effort_score = score(baseline_counts, o.weights);
     let mut explored_states = 0;
@@ -667,28 +728,21 @@ pub(super) fn plan_with_stops(
     {
         let mut options = *o;
         options.search.baseline_max_states = trim_budget.min(o.search.baseline_max_states);
-        match construct(&start, job, &options, true, stops) {
-            Ok((trimmed, used)) => {
-                explored_states += used;
-                if let Some(grouped) = schedule_baseline_tree(
-                    &start,
-                    &trimmed,
-                    job,
-                    o,
-                    &mut explored_states,
-                    stops,
-                    space,
-                ) && incumbent.as_ref().is_none_or(|old| compare(&grouped, old, o).is_lt())
-                {
-                    incumbent = Some(grouped);
-                }
-                if trimmed.peak_staged <= space.staged_pieces
-                    && incumbent.as_ref().is_none_or(|old| compare(&trimmed, old, o).is_lt())
-                {
-                    incumbent = Some(trimmed);
-                }
+        let mut used = 0;
+        let trimmed = construct(&start, job, &options, true, stops, &mut used);
+        explored_states += used;
+        if let Ok(trimmed) = trimmed {
+            if let Some(grouped) =
+                schedule_baseline_tree(&start, &trimmed, job, o, &mut explored_states, stops, space)
+                && incumbent.as_ref().is_none_or(|old| compare(&grouped, old, o).is_lt())
+            {
+                incumbent = Some(grouped);
             }
-            Err(_) => explored_states += options.search.baseline_max_states,
+            if trimmed.peak_staged <= space.staged_pieces
+                && incumbent.as_ref().is_none_or(|old| compare(&trimmed, old, o).is_lt())
+            {
+                incumbent = Some(trimmed);
+            }
         }
     }
     let mut beam = if start.ready.is_empty() { Vec::new() } else { vec![start] };

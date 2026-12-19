@@ -45,6 +45,13 @@ impl<'a> Timing<'a> {
         }
         [0, 0]
     }
+    pub fn coords(&self, point: [u32; 2]) -> [f64; 2] {
+        #[cfg(feature = "irregular")]
+        if let Some(axes) = self.axes {
+            return [axes[0][point[0] as usize], axes[1][point[1] as usize]];
+        }
+        [f64::from(point[0]), f64::from(point[1])]
+    }
     pub fn travel(&self, from: Option<&Operation>, to: &Operation) -> f64 {
         let a = from.map_or_else(|| self.home(), |op| op.end);
         #[cfg(feature = "irregular")]
