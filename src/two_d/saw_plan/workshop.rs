@@ -2,13 +2,9 @@
 use super::*;
 use crate::two_d::{
     CandidateOptions2D, Selection, TwoDOptions, TwoDProblem, TwoDSolution, lower_bound_2d,
-    visit_2d_candidates,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::ControlFlow,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum reachable setting on each accessory. None leaves it unrestricted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +28,8 @@ pub struct WorkshopOptions {
     pub stops: StopLimits,
     /// Total packing trials and material limits.
     pub limits: CandidateOptions2D,
-    /// Maximum distinct layouts to schedule, 1 to 64.
+    /// Maximum distinct layouts to schedule, 1 to 64. If a saw can cut none of
+    /// them, one more layout built from saw cuts is tried.
     pub max_layouts: usize,
     /// Sheets between first and last pass, including the current sheet. One disables batching.
     pub max_open_sheets: usize,
@@ -418,7 +415,7 @@ fn rank_layouts(
     let mut winners = BTreeMap::<usize, (EvaluatedSawLayout2D, Option<SawTime>)>::new();
     let mut failure = None;
     let mut frontier: Vec<Tradeoff> = Vec::new();
-    visit_2d_candidates(problem, packing, &selection.limits(&o.limits), |c| {
+    visit_layouts(problem, packing, &selection.limits(&o.limits), |c| {
         layouts_scored += 1;
         let job = SawJob2D::from_indexed(problem, &c);
         let s = &c.solution;
@@ -449,9 +446,6 @@ fn rank_layouts(
                 }
             };
             let (open, staged) = staging(&plan);
-            if open > o.max_open_sheets || staged > o.max_staged_pieces {
-                continue;
-            }
             let counts = plan.counts;
             let time =
                 match timing.map(|profile| profile.estimate(&plan, s.sheet_count)).transpose() {
@@ -516,13 +510,13 @@ fn rank_layouts(
             }
         }
         stopped = winners.values().next().is_some_and(|(b, _)| progress(b).is_break());
-        if stopped || layouts_scored >= o.max_layouts {
+        let flow = if stopped || layouts_scored >= o.max_layouts {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
-        }
-    })
-    .map_err(SawPlanError2D::Accounting)?;
+        };
+        (!winners.is_empty(), flow)
+    })?;
     if winners.is_empty() {
         return Err(failure.unwrap_or(SawPlanError2D::NoLayout));
     }

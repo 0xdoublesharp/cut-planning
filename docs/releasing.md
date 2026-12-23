@@ -5,7 +5,7 @@
 Run the Rust example with the toolchain in [rust-toolchain.toml](../rust-toolchain.toml).
 
 ```sh
-git clone --depth 1 --branch v0.9.0 https://github.com/0xdoublesharp/bin-packing.git
+git clone --depth 1 --branch v0.9.1 https://github.com/0xdoublesharp/bin-packing.git
 git clone https://github.com/0xdoublesharp/cut-planning.git
 cd cut-planning
 cargo run --locked --example saw_planner

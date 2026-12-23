@@ -362,29 +362,20 @@ fn emit_router_plan(
 /// Returns placement indices ordered by nearest-neighbor greedy traversal
 /// starting from (`start_x`, `start_y`).
 fn nearest_neighbor_order(placements: &[Placement2D], start_x: u32, start_y: u32) -> Vec<usize> {
-    let mut visited = vec![false; placements.len()];
+    let mut remaining: Vec<_> = placements.iter().enumerate().map(|(i, p)| (p.x, p.y, i)).collect();
     let mut order = Vec::with_capacity(placements.len());
-    let mut cx = start_x;
-    let mut cy = start_y;
-
-    for _ in 0..placements.len() {
-        let mut best: Option<(usize, u64)> = None;
-        for (i, p) in placements.iter().enumerate() {
-            if visited[i] {
-                continue;
-            }
-            let d = manhattan(cx, cy, p.x, p.y);
-            if best.is_none_or(|(_, bd)| d < bd) {
-                best = Some((i, d));
-            }
-        }
-        let (i, _) = best.expect("each iteration visits one new placement");
-        visited[i] = true;
+    let (mut cx, mut cy) = (start_x, start_y);
+    // Removal reorders the candidates, so ties compare the original index.
+    while let Some((slot, _)) = remaining
+        .iter()
+        .enumerate()
+        .map(|(slot, &(x, y, i))| (slot, (manhattan(cx, cy, x, y), i)))
+        .min_by_key(|&(_, key)| key)
+    {
+        let (x, y, i) = remaining.swap_remove(slot);
         order.push(i);
-        cx = placements[i].x;
-        cy = placements[i].y;
+        (cx, cy) = (x, y);
     }
-
     order
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "@0xdoublesharp/cut-planning",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Plan saw cuts, print cutting guides, reuse offcuts, and route CNC operations in Node.js with native Rust bindings.",
   "homepage": "https://github.com/0xdoublesharp/cut-planning#readme",
   "bugs": {
@@ -55,11 +55,11 @@
     "README.md"
   ],
   "optionalDependencies": {
-    "@0xdoublesharp/cut-planning-linux-x64-gnu": "0.3.0",
-    "@0xdoublesharp/cut-planning-linux-arm64-gnu": "0.3.0",
-    "@0xdoublesharp/cut-planning-darwin-x64": "0.3.0",
-    "@0xdoublesharp/cut-planning-darwin-arm64": "0.3.0",
-    "@0xdoublesharp/cut-planning-win32-x64-msvc": "0.3.0",
-    "@0xdoublesharp/cut-planning-win32-arm64-msvc": "0.3.0"
+    "@0xdoublesharp/cut-planning-linux-x64-gnu": "0.3.1",
+    "@0xdoublesharp/cut-planning-linux-arm64-gnu": "0.3.1",
+    "@0xdoublesharp/cut-planning-darwin-x64": "0.3.1",
+    "@0xdoublesharp/cut-planning-darwin-arm64": "0.3.1",
+    "@0xdoublesharp/cut-planning-win32-x64-msvc": "0.3.1",
+    "@0xdoublesharp/cut-planning-win32-arm64-msvc": "0.3.1"
   }
 }

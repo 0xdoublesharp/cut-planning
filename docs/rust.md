@@ -19,7 +19,7 @@ layouts using the same Rust types.
 ## Schedule three cuts for four panels
 
 ```sh
-cargo add cut-planning@0.2
+cargo add cut-planning
 ```
 
 ```rust
@@ -71,10 +71,12 @@ After accepting a plan, save `available` and `next_id` together for the next job
 For prepared CNC paths, `two_d::cnc::plan_route` looks for the fastest order
 while respecting prerequisites. It uses exact search through 14 operations
 and can handle up to 20 exactly when dependencies narrow the choices.
-Through 512 operations, the planner also tries moving groups of operations
-on heuristic routes. Larger sheets compare two spatial searches, one favoring
-the mounted tool. Each sheet accepts up to 250,000 operations and 4 million
-prerequisite references. Contour input allows 4 million vertices per sheet.
+Heuristic routes compare two searches, one favoring the mounted tool, and try
+moving and reversing groups of operations within a fixed work limit. Above 512
+operations the searches sample nearby paths. Each sheet accepts up to 250,000
+operations and 4 million prerequisite references. Contour input allows
+4 million vertices per sheet. Small contour jobs are solved exactly over every
+sampled entry, direction, approved tool and order.
 For dense contours the planner samples fewer entry points to keep at most
 2 million entry and tool combinations. Every approved tool remains eligible.
 A true `exact_order` confirms a minimum time under the machine profile.

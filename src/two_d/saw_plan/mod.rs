@@ -4,13 +4,17 @@
 //! [`super::cut_plan::plan_cuts`] remains unchanged. See `docs/two-d/saw-planner.md`
 //! for machine assumptions, candidate-search scope and Subchecker migration.
 
+use std::ops::ControlFlow;
+
 mod geometry;
 mod model;
+mod pack;
 mod search;
 mod workshop;
 pub use workshop::*;
 
 pub use model::*;
+use pack::visit_layouts;
 
 impl SawJob2D {
     /// Carry explicit source identity from the packing solver into a saw job.
@@ -55,20 +59,11 @@ pub struct EvaluatedSawLayout2D {
     /// Source demand indices in returned layout and placement order.
     pub demand_indices: Vec<Vec<usize>>,
 }
-/// Evaluate external layouts, canonicalizing labels through explicit indices.
-/// Partial jobs report grouped remaining demand counts without expansion.
-/// Uses `options.min_usable_side` for canonical drop metrics. Physical edge trim
-/// permission comes from each source stock's `edge_kerf_relief`; finished parts
-/// must always fit physical stock. Returned plan indices match solution order.
-///
-/// # Errors
-/// Returns structured mapping, geometry, option, planning or metric overflow errors.
-pub fn evaluate_saw_layouts(
-    job: &SawJob2D,
-    options: &SawPlanOptions2D,
-) -> Result<EvaluatedSawLayout2D, SawPlanError2D> {
-    geometry::validate(job, options)?;
-    let mut canonical = job.clone();
+// Restore labels from provenance and match the packing solver's sheet order.
+fn canonicalize(
+    mut canonical: SawJob2D,
+    min_usable_side: u32,
+) -> Result<(SawJob2D, crate::two_d::TwoDSolution), SawPlanError2D> {
     for (layout, demands) in canonical.layouts.iter_mut().zip(&canonical.demand_indices) {
         for (placement, &demand) in layout.placements.iter_mut().zip(demands) {
             placement.name.clone_from(&canonical.problem.demands[demand].name);
@@ -107,9 +102,25 @@ pub fn evaluate_saw_layouts(
             placements: demands.iter().copied().zip(layout.placements.iter().cloned()).collect(),
         })
         .collect();
-    let solution =
-        super::geometry::evaluate_layouts(&canonical.problem, inputs, options.min_usable_side)
-            .map_err(SawPlanError2D::Accounting)?;
+    let solution = super::geometry::evaluate_layouts(&canonical.problem, inputs, min_usable_side)
+        .map_err(SawPlanError2D::Accounting)?;
+    Ok((canonical, solution))
+}
+
+/// Evaluate external layouts, canonicalizing labels through explicit indices.
+/// Partial jobs report grouped remaining demand counts without expansion.
+/// Uses `options.min_usable_side` for canonical drop metrics. Physical edge trim
+/// permission comes from each source stock's `edge_kerf_relief`; finished parts
+/// must always fit physical stock. Returned plan indices match solution order.
+///
+/// # Errors
+/// Returns structured mapping, geometry, option, planning or metric overflow errors.
+pub fn evaluate_saw_layouts(
+    job: &SawJob2D,
+    options: &SawPlanOptions2D,
+) -> Result<EvaluatedSawLayout2D, SawPlanError2D> {
+    geometry::validate(job, options)?;
+    let (canonical, solution) = canonicalize(job.clone(), options.min_usable_side)?;
     let plan = search::plan(&canonical, options)?;
     Ok(EvaluatedSawLayout2D {
         solution,
@@ -122,7 +133,8 @@ pub fn evaluate_saw_layouts(
 /// Compare physical saw schedules across complete, material-capped layouts.
 /// Each candidate must pass the same checks as [plan_saw_cuts]. The configured
 /// saw objective ranks feasible jobs, with normal packing quality breaking ties.
-/// The packing search is restricted to through-cut layouts.
+/// The packing search is restricted to through-cut layouts. If none can be cut
+/// physically, layouts built directly from saw cuts are tried instead.
 ///
 /// # Errors
 /// Returns input and search errors, [SawPlanError2D::NoLayout] for an empty
@@ -138,13 +150,13 @@ pub fn solve_saw(
     packing.min_usable_side = options.min_usable_side;
     let mut best: Option<EvaluatedSawLayout2D> = None;
     let mut failure = None;
-    super::visit_2d_candidates(problem, packing, limits, |candidate| {
+    visit_layouts(problem, packing, limits, |candidate| {
         let job = SawJob2D::from_indexed(problem, &candidate);
         let plan = match plan_saw_cuts(&job, options) {
             Ok(plan) => plan,
             Err(error) => {
                 failure.get_or_insert(error);
-                return std::ops::ControlFlow::Continue(());
+                return (best.is_some(), ControlFlow::Continue(()));
             }
         };
         if best.as_ref().is_none_or(|b| {
@@ -158,8 +170,7 @@ pub fn solve_saw(
                 demand_indices: candidate.demand_indices,
             });
         }
-        std::ops::ControlFlow::Continue(())
-    })
-    .map_err(SawPlanError2D::Accounting)?;
+        (true, ControlFlow::Continue(()))
+    })?;
     best.ok_or_else(|| failure.unwrap_or(SawPlanError2D::NoLayout))
 }

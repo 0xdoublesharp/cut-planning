@@ -1,10 +1,14 @@
+use std::rc::Rc;
+
 use super::*;
 use crate::two_d::Placement2D;
+
+pub(super) const MAX_PLACEMENTS: usize = 512;
 
 pub(super) fn validate(job: &SawJob2D, options: &SawPlanOptions2D) -> Result<(), SawPlanError2D> {
     options.validate()?;
     if job.layouts.len() > 128
-        || job.layouts.iter().map(|l| l.placements.len()).sum::<usize>() > 512
+        || job.layouts.iter().map(|l| l.placements.len()).sum::<usize>() > MAX_PLACEMENTS
     {
         return Err(SawPlanError2D::InvalidOption {
             field: "job exceeds 128 sheets or 512 placements",
@@ -96,11 +100,12 @@ fn overlap(a: SawRect2D, b: SawRect2D) -> bool {
         && b.y < a.y.saturating_add(a.height)
 }
 
-/// One ready physical workpiece. Part indices borrow the shared input placements.
+/// One ready physical workpiece. Part indices refer to the input placements and
+/// are shared by every state and search key that mentions the piece.
 #[derive(Debug, Clone)]
 pub(super) struct Piece {
     pub id: WorkpieceId2D,
-    pub parts: Vec<usize>,
+    pub parts: Rc<[usize]>,
     pub orientation: u8,
     pub created_by: Option<usize>,
 }
@@ -145,7 +150,7 @@ pub(super) fn cut_candidates(job: &SawJob2D, piece: &Piece) -> Vec<Cut> {
         let (lo, length) = if vertical { (b.x, b.width) } else { (b.y, b.height) };
         let hi = lo.saturating_add(length);
         let mut candidates = Vec::with_capacity(piece.parts.len().saturating_mul(2));
-        for &i in &piece.parts {
+        for &i in piece.parts.iter() {
             let p = &placements[i];
             let (start, size) = if vertical { (p.x, p.width) } else { (p.y, p.height) };
             candidates.push(i64::from(start) - i64::from(stock.kerf));
@@ -193,7 +198,7 @@ pub(super) fn split_at(job: &SawJob2D, piece: &Piece, cut: Cut) -> Option<Split>
     };
     let mut low_parts = Vec::new();
     let mut high_parts = Vec::new();
-    for &i in &piece.parts {
+    for &i in piece.parts.iter() {
         let p = &job.layouts[sheet].placements[i];
         let (p_lo, size) = if vertical { (p.x, p.width) } else { (p.y, p.height) };
         if p_lo.saturating_add(size) <= start {
@@ -229,7 +234,7 @@ pub(super) fn split_at(job: &SawJob2D, piece: &Piece, cut: Cut) -> Option<Split>
         };
         children.push(Piece {
             id: WorkpieceId2D { sheet_index: sheet, bounds },
-            parts,
+            parts: parts.into(),
             orientation: piece.orientation,
             created_by: None,
         });

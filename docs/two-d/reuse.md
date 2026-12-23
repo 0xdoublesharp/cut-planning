@@ -5,7 +5,9 @@ Use `solveWithInventory(problem, inventory, workshop)` in JavaScript or
 Pass the material grade, thickness, grain, blade kerf, and the available
 rectangles. Each remnant needs a unique `id` below `next_id`.
 
-The planner tries matching remnants before purchasing new stock. It ignores
+The planner tries matching remnants before purchasing new stock. If it has to
+buy stock, it also plans the order without remnants and keeps the cheaper
+result, so a remnant never makes an order fail or cost more. It ignores
 remnants whose shorter side is at most `2 * kerf` (and applies the same filter,
 together with `options.saw.min_usable_side`, when recovering new offcuts).
 Persisted remnants always disable `edge_kerf_relief`. Up to 32 stock types are

@@ -166,8 +166,11 @@ impl Machine {
     }
 }
 
+// Squares of 32-bit deltas cannot overflow. Unlike hypot, sqrt is exactly
+// rounded on every target, so native and WebAssembly routes agree.
 fn distance(a: [u32; 2], b: [u32; 2]) -> f64 {
-    f64::from(a[0].abs_diff(b[0])).hypot(f64::from(a[1].abs_diff(b[1])))
+    let [dx, dy] = [0, 1].map(|i| f64::from(a[i].abs_diff(b[i])));
+    (dx * dx + dy * dy).sqrt()
 }
 
 const MAX_OPERATIONS: usize = 250_000;
@@ -192,7 +195,10 @@ fn validate_operations(machine: &Machine, ops: &[Operation]) -> Result<(), CncEr
         if op.tool >= machine.tools.len() {
             return Err(bad("tool index"));
         }
-        if !op.distance.is_finite() || op.distance < distance(op.start, op.end) {
+        // Callers often derive a straight path from Math.hypot or a sum of short
+        // segments. Those can round just below the chord computed here.
+        let chord = distance(op.start, op.end);
+        if !op.distance.is_finite() || op.distance < chord - chord * 1e-9 {
             return Err(bad("path length must cover the distance between endpoints"));
         }
         if op.after.len() > ops.len() || op.after.iter().any(|&p| p >= ops.len() || p == index) {
@@ -205,8 +211,9 @@ fn validate_operations(machine: &Machine, ops: &[Operation]) -> Result<(), CncEr
 /// Minimize travel and tool-change time for paths on one sheet.
 /// Through 14 operations the search is exact under this timing model.
 /// Up to 20 operations can also be exact when prerequisites reduce the
-/// state count. Through 512 operations, refine greedy routes with legal
-/// block moves. Larger sheets compare two spatially indexed greedy routes.
+/// state count. Otherwise refine two greedy routes with legal block moves
+/// and reversals under a fixed work limit. Above 512 operations the greedy
+/// routes use a spatial index.
 ///
 /// # Errors
 /// Rejects invalid timing, geometry, tool references, dependency cycles

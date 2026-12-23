@@ -55,18 +55,19 @@ fn exact(machine: &Timing, ops: &[Operation]) -> Result<Option<Vec<usize>>, CncE
     for (i, &mask) in masks.iter().enumerate() {
         rows[mask] = i as u16;
     }
-    let base = |mask: usize| usize::from(rows[mask]) * n;
-    let mut costs = vec![f64::INFINITY; masks.len() * n];
-    let mut parents = vec![u8::MAX; masks.len() * n];
-    for (i, op) in ops.iter().enumerate() {
-        if required[i] == 0 {
-            costs[base(1 << i) + i] = transition(machine, None, op);
+    // Pad each row so the minimum below runs on whole lanes. Operations outside
+    // a subset stay infinite and need no membership test.
+    let stride = n.next_multiple_of(LANES);
+    let mut into = vec![f64::INFINITY; n * stride];
+    for (j, row) in into.chunks_exact_mut(stride).enumerate() {
+        for (link, op) in row.iter_mut().zip(ops) {
+            *link = transition(machine, Some(op), &ops[j]);
         }
     }
-    let links: Vec<Vec<f64>> =
-        ops.iter().map(|p| ops.iter().map(|q| transition(machine, Some(p), q)).collect()).collect();
+    let mut costs = vec![f64::INFINITY; masks.len() * stride];
+    let row = |mask: usize| usize::from(rows[mask]) * stride;
     let all = (1usize << n) - 1;
-    for (idx, &mask) in masks.iter().enumerate().skip(1) {
+    for (idx, &mask) in masks.iter().enumerate() {
         let mut pending = all ^ mask;
         while pending != 0 {
             let j = pending.trailing_zeros() as usize;
@@ -74,35 +75,118 @@ fn exact(machine: &Timing, ops: &[Operation]) -> Result<Option<Vec<usize>>, CncE
             if required[j] & !mask != 0 {
                 continue;
             }
-            let slot = base(mask | (1 << j)) + j;
-            let mut previous = mask;
-            while previous != 0 {
-                let i = previous.trailing_zeros() as usize;
-                previous &= previous - 1;
-                let candidate = costs[idx * n + i] + links[i][j];
-                if candidate < costs[slot] {
-                    costs[slot] = candidate;
-                    parents[slot] = i as u8;
-                }
-            }
+            costs[row(mask | (1 << j)) + j] = if mask == 0 {
+                transition(machine, None, &ops[j])
+            } else {
+                cheapest(&costs[idx * stride..][..stride], &into[j * stride..][..stride])
+            };
         }
     }
     let mut mask = all;
     let mut last = (0..n)
-        .filter(|i| costs[base(mask) + i].is_finite())
-        .min_by(|a, b| costs[base(mask) + a].total_cmp(&costs[base(mask) + b]));
+        .filter(|i| costs[row(mask) + i].is_finite())
+        .min_by(|a, b| costs[row(mask) + a].total_cmp(&costs[row(mask) + b]));
     let mut order = Vec::with_capacity(n);
-    while let Some(i) = last {
-        order.push(i);
-        let parent = parents[base(mask) + i];
-        last = (parent != u8::MAX).then_some(usize::from(parent));
-        mask ^= 1 << i;
+    while let Some(j) = last {
+        order.push(j);
+        let cost = costs[row(mask) + j];
+        mask ^= 1 << j;
+        // Repeat the additions that produced this minimum to find its parent.
+        last = (mask != 0)
+            .then(|| (0..n).find(|&i| costs[row(mask) + i] + into[j * stride + i] == cost))
+            .flatten();
     }
     if mask != 0 {
         return Err(CncError::InvalidParameter("total time overflow"));
     }
     order.reverse();
     Ok(Some(order))
+}
+
+// Choose one option per operation together with the order. A state is the last
+// option used, so this repeats the search above with a row per completed set and
+// a column per option. Returns each operation with its option, in order.
+pub(super) fn exact_choices(
+    machine: &Timing,
+    options: &[Vec<Operation>],
+    ops: &[Operation],
+) -> Result<Option<Vec<(usize, usize)>>, CncError> {
+    const MAX_WORK: usize = 1 << 22;
+    let n = ops.len();
+    let all: Vec<(usize, usize, &Operation)> = options
+        .iter()
+        .enumerate()
+        .flat_map(|(id, list)| list.iter().enumerate().map(move |(k, op)| (id, k, op)))
+        .collect();
+    // At most 64 options per path, so the square stays below the work limit.
+    let width = all.len();
+    if n > 20 {
+        return Ok(None);
+    }
+    let required: Vec<usize> =
+        ops.iter().map(|op| op.after.iter().fold(0, |bits, i| bits | (1 << i))).collect();
+    let Some(masks) = subsets(&required)? else { return Ok(None) };
+    if masks.len() > MAX_WORK / (width * width) {
+        return Ok(None);
+    }
+    let mut rows = vec![0usize; 1 << n];
+    for (i, &mask) in masks.iter().enumerate() {
+        rows[mask] = i * width;
+    }
+    let cut = |op: &Operation| op.distance / machine.machine.tools[op.tool].feed_per_minute * 60.;
+    let links: Vec<f64> = all
+        .iter()
+        .flat_map(|&(_, _, to)| {
+            all.iter().map(move |&(_, _, from)| transition(machine, Some(from), to) + cut(to))
+        })
+        .collect();
+    let mut costs = vec![f64::INFINITY; masks.len() * width];
+    for &mask in &masks {
+        for (j, &(id, _, op)) in all.iter().enumerate() {
+            if mask & (1 << id) != 0 || required[id] & !mask != 0 {
+                continue;
+            }
+            costs[rows[mask | (1 << id)] + j] = if mask == 0 {
+                transition(machine, None, op) + cut(op)
+            } else {
+                cheapest(&costs[rows[mask]..][..width], &links[j * width..][..width])
+            };
+        }
+    }
+    let mut mask = (1usize << n) - 1;
+    let mut last = (0..width)
+        .filter(|j| costs[rows[mask] + j].is_finite())
+        .min_by(|a, b| costs[rows[mask] + a].total_cmp(&costs[rows[mask] + b]));
+    let mut order = Vec::with_capacity(n);
+    while let Some(j) = last {
+        let (id, option, _) = all[j];
+        order.push((id, option));
+        let cost = costs[rows[mask] + j];
+        mask ^= 1 << id;
+        last = (mask != 0)
+            .then(|| (0..width).find(|&i| costs[rows[mask] + i] + links[j * width + i] == cost))
+            .flatten();
+    }
+    if mask != 0 {
+        return Err(CncError::InvalidParameter("total time overflow"));
+    }
+    order.reverse();
+    Ok(Some(order))
+}
+
+const LANES: usize = 4;
+
+fn cheapest(costs: &[f64], links: &[f64]) -> f64 {
+    let mut best = [f64::INFINITY; LANES];
+    for (a, b) in costs.as_chunks::<LANES>().0.iter().zip(links.as_chunks::<LANES>().0) {
+        for k in 0..LANES {
+            let sum = a[k] + b[k];
+            best[k] = if sum < best[k] { sum } else { best[k] };
+        }
+    }
+    // Rows padded to whole lanes leave nothing here.
+    let rest = costs.as_chunks::<LANES>().1.iter().zip(links.as_chunks::<LANES>().1);
+    rest.map(|(a, b)| a + b).chain(best).fold(f64::INFINITY, f64::min)
 }
 
 // Interleave the two coordinates so a bounded range scan samples nearby
@@ -191,30 +275,176 @@ impl Spatial {
     }
 }
 
-// Store global and per-tool keys per ready operation. Large jobs also index
-// the shifted curve so spatial lookups do not miss across quadrant boundaries.
-struct Ready {
-    entries: std::collections::BTreeSet<(u8, Option<usize>, u64, usize)>,
-    count: usize,
-    two_curves: bool,
+// Operations in a fixed order along one curve, optionally grouped by tool.
+struct Sorted {
+    entries: Vec<(usize, u64, usize)>,
+    rank: Vec<usize>,
 }
 
-impl Ready {
-    fn new(two_curves: bool) -> Self {
-        Self { entries: std::collections::BTreeSet::new(), count: 0, two_curves }
+impl Sorted {
+    fn new(entries: impl Iterator<Item = (usize, u64, usize)>) -> Self {
+        let mut entries: Vec<_> = entries.collect();
+        entries.sort_unstable();
+        let mut rank = vec![0; entries.len()];
+        for (r, &(_, _, id)) in entries.iter().enumerate() {
+            rank[id] = r;
+        }
+        Self { entries, rank }
     }
 
-    fn update(&mut self, i: usize, op: &Operation, keys: [u64; 2], insert: bool) {
-        let curves = if self.two_curves { 2 } else { 1 };
-        for (curve, &pos_key) in keys.iter().enumerate().take(curves) {
-            for tool in [None, Some(op.tool)] {
-                let key = (curve as u8, tool, pos_key, i);
-                if insert {
-                    self.entries.insert(key);
-                } else {
-                    self.entries.remove(&key);
-                }
+    // First entry at or beyond the given position.
+    fn find(&self, tool: usize, key: u64) -> usize {
+        self.entries.partition_point(|&(t, k, _)| (t, k) < (tool, key))
+    }
+
+    fn gather(&self, mid: usize, radius: usize, tool: usize, out: &mut Vec<usize>) {
+        let lo = mid.saturating_sub(radius);
+        let hi = (mid + radius + 1).min(self.entries.len());
+        out.extend(self.entries[lo..hi].iter().filter(|e| e.0 == tool).map(|e| e.2));
+    }
+}
+
+// Curve positions never change while routing. Build the orders once and share
+// them between both greedy passes and local search.
+struct Index {
+    start: Vec<[u64; 2]>,
+    end: Vec<[u64; 2]>,
+    home: [u64; 2],
+    curves: [Sorted; 2],
+    tools: [Sorted; 2],
+    // Exits in curve order. Absent when every path returns to its entry.
+    exits: Option<[Sorted; 2]>,
+}
+
+impl Index {
+    fn new(machine: &Timing, ops: &[Operation]) -> Self {
+        let spatial = Spatial::new(machine, ops);
+        let start: Vec<_> = ops.iter().map(|op| spatial.keys(machine, op.start)).collect();
+        let end: Vec<_> = ops.iter().map(|op| spatial.keys(machine, op.end)).collect();
+        let sorted = |curve: usize, by_tool: bool| {
+            Sorted::new(
+                ops.iter()
+                    .enumerate()
+                    .map(|(i, op)| (if by_tool { op.tool } else { 0 }, start[i][curve], i)),
+            )
+        };
+        Self {
+            home: spatial.keys(machine, machine.home()),
+            curves: [sorted(0, false), sorted(1, false)],
+            tools: [sorted(0, true), sorted(1, true)],
+            exits: (start != end).then(|| {
+                [0, 1].map(|curve| {
+                    Sorted::new(end.iter().enumerate().map(|(i, keys)| (0, keys[curve], i)))
+                })
+            }),
+            start,
+            end,
+        }
+    }
+}
+
+// A set of ranks with summary words, so the nearest member on either side of a
+// position takes one step per level. Three levels cover the operation limit.
+struct Ranks {
+    levels: Vec<Vec<u64>>,
+}
+
+impl Ranks {
+    fn new(n: usize) -> Self {
+        let mut levels = vec![vec![0u64; n.div_ceil(64)]];
+        let mut words = levels[0].len();
+        while words > 1 {
+            words = words.div_ceil(64);
+            levels.push(vec![0; words]);
+        }
+        Self { levels }
+    }
+
+    fn insert(&mut self, mut i: usize) {
+        for level in &mut self.levels {
+            level[i / 64] |= 1 << (i % 64);
+            i /= 64;
+        }
+    }
+
+    fn remove(&mut self, mut i: usize) {
+        for level in &mut self.levels {
+            level[i / 64] &= !(1 << (i % 64));
+            if level[i / 64] != 0 {
+                break;
             }
+            i /= 64;
+        }
+    }
+
+    // Smallest member at or above a position.
+    fn next(&self, mut i: usize) -> Option<usize> {
+        for (depth, level) in self.levels.iter().enumerate() {
+            let bits = level.get(i / 64)? & (u64::MAX << (i % 64));
+            if bits != 0 {
+                let found = i / 64 * 64 + bits.trailing_zeros() as usize;
+                return Some(
+                    self.levels[..depth].iter().rev().fold(found, |word, level| {
+                        word * 64 + level[word].trailing_zeros() as usize
+                    }),
+                );
+            }
+            i = i / 64 + 1;
+        }
+        None
+    }
+
+    // Largest member strictly below a position.
+    fn previous(&self, mut i: usize) -> Option<usize> {
+        for (depth, level) in self.levels.iter().enumerate() {
+            let last = i.checked_sub(1)?;
+            let bits = level[last / 64] & (u64::MAX >> (63 - last % 64));
+            if bits != 0 {
+                let found = last / 64 * 64 + 63 - bits.leading_zeros() as usize;
+                return Some(self.levels[..depth].iter().rev().fold(found, |word, level| {
+                    word * 64 + 63 - level[word].leading_zeros() as usize
+                }));
+            }
+            i = last / 64;
+        }
+        None
+    }
+}
+
+// Ready operations by curve rank. Large jobs also track the shifted curve so
+// spatial lookups do not miss across quadrant boundaries, and each tool alone.
+struct Ready<'a> {
+    index: &'a Index,
+    curves: [Ranks; 2],
+    tools: [Ranks; 2],
+    count: usize,
+    sampled: bool,
+}
+
+impl<'a> Ready<'a> {
+    fn new(index: &'a Index) -> Self {
+        let n = index.start.len();
+        let sampled = n > EXACT_NN_LIMIT;
+        let ranks = |used: bool| Ranks::new(if used { n } else { 0 });
+        Self {
+            index,
+            curves: [ranks(true), ranks(sampled)],
+            tools: [ranks(sampled), ranks(sampled)],
+            count: 0,
+            sampled,
+        }
+    }
+
+    fn update(&mut self, i: usize, insert: bool) {
+        let index = self.index;
+        let set = |ranks: &mut Ranks, order: &Sorted| {
+            if insert { ranks.insert(order.rank[i]) } else { ranks.remove(order.rank[i]) }
+        };
+        set(&mut self.curves[0], &index.curves[0]);
+        if self.sampled {
+            set(&mut self.curves[1], &index.curves[1]);
+            set(&mut self.tools[0], &index.tools[0]);
+            set(&mut self.tools[1], &index.tools[1]);
         }
         if insert {
             self.count += 1;
@@ -227,39 +457,48 @@ impl Ready {
         &self,
         machine: &Timing,
         ops: &[Operation],
-        spatial: &Spatial,
-        prev: Option<&Operation>,
+        last: Option<usize>,
         group: bool,
     ) -> Option<usize> {
+        const SAMPLE: usize = 12;
+        let prev = last.map(|i| &ops[i]);
         let mut best = None;
-        let mut visit = |&(_, _, _, i): &(u8, Option<usize>, u64, usize)| {
+        let mut visit = |i: usize| {
             let op = &ops[i];
             let key = (group && machine.changed(prev, op), transition(machine, prev, op), i);
             if best.is_none_or(|old| key < old) {
                 best = Some(key);
             }
         };
-        if self.count <= 64 || !self.two_curves {
-            self.entries.range((0, None, 0, 0)..=(0, None, u64::MAX, usize::MAX)).for_each(visit);
+        if self.count <= 64 || !self.sampled {
+            let mut rank = self.curves[0].next(0);
+            while let Some(r) = rank {
+                visit(self.index.curves[0].entries[r].2);
+                rank = self.curves[0].next(r + 1);
+            }
         } else {
-            let pos = spatial.keys(machine, prev.map_or_else(|| machine.home(), |op| op.end));
-            let mut sample = |curve: usize, tool: Option<usize>| {
-                let pivot = (curve as u8, tool, pos[curve], 0);
-                self.entries
-                    .range((curve as u8, tool, 0, 0)..pivot)
-                    .rev()
-                    .take(12)
-                    .for_each(&mut visit);
-                self.entries
-                    .range(pivot..=(curve as u8, tool, u64::MAX, usize::MAX))
-                    .take(12)
-                    .for_each(&mut visit);
+            let keys = last.map_or(self.index.home, |i| self.index.end[i]);
+            let mut sample = |ranks: &Ranks, order: &Sorted, tool: usize, key: u64| {
+                let pivot = order.find(tool, key);
+                let mut take = |mut rank: Option<usize>, step: &dyn Fn(usize) -> Option<usize>| {
+                    for _ in 0..SAMPLE {
+                        let Some(r) = rank else { break };
+                        let (t, _, id) = order.entries[r];
+                        if t != tool {
+                            break;
+                        }
+                        visit(id);
+                        rank = step(r);
+                    }
+                };
+                take(ranks.previous(pivot), &|r| ranks.previous(r));
+                take(ranks.next(pivot), &|r| ranks.next(r + 1));
             };
             let active = prev.map(|op| op.tool).or(machine.profile.mounted_tool);
-            for curve in 0..2 {
-                sample(curve, None);
+            for (curve, &key) in keys.iter().enumerate() {
+                sample(&self.curves[curve], &self.index.curves[curve], 0, key);
                 if let Some(tool) = active {
-                    sample(curve, Some(tool));
+                    sample(&self.tools[curve], &self.index.tools[curve], tool, key);
                 }
             }
         }
@@ -273,31 +512,28 @@ fn greedy(
     machine: &Timing,
     ops: &[Operation],
     children: &Children,
-    spatial: &Spatial,
-    start_keys: &[[u64; 2]],
+    index: &Index,
     group: bool,
 ) -> Result<(Vec<usize>, bool), CncError> {
     let mut pending = Vec::with_capacity(ops.len());
-    let mut ready = Ready::new(ops.len() > EXACT_NN_LIMIT);
+    let mut ready = Ready::new(index);
     for (i, op) in ops.iter().enumerate() {
         pending.push(op.after.len());
         if op.after.is_empty() {
-            ready.update(i, op, start_keys[i], true);
+            ready.update(i, true);
         }
     }
     let mut order = Vec::with_capacity(ops.len());
-    let mut prev: Option<&Operation> = None;
     let mut forced = true;
     while order.len() < ops.len() {
         forced &= ready.count == 1;
-        let i = ready.choose(machine, ops, spatial, prev, group).ok_or(CncError::Cycle)?;
-        ready.update(i, &ops[i], start_keys[i], false);
+        let i = ready.choose(machine, ops, order.last().copied(), group).ok_or(CncError::Cycle)?;
+        ready.update(i, false);
         order.push(i);
-        prev = Some(&ops[i]);
         for &child in children.of(i) {
             pending[child] -= 1;
             if pending[child] == 0 {
-                ready.update(child, &ops[child], start_keys[child], true);
+                ready.update(child, true);
             }
         }
     }
@@ -348,28 +584,6 @@ pub(super) fn score(
     })
 }
 
-fn gather_at(sorted: &[usize], mid: usize, radius: usize, out: &mut Vec<usize>) {
-    let lo = mid.saturating_sub(radius);
-    let hi = (mid + radius + 1).min(sorted.len());
-    out.extend_from_slice(&sorted[lo..hi]);
-}
-
-fn gather_tool_at(
-    sorted: &[(usize, u64, usize)],
-    mid: usize,
-    tool: usize,
-    radius: usize,
-    out: &mut Vec<usize>,
-) {
-    let lo = mid.saturating_sub(radius);
-    let hi = (mid + radius + 1).min(sorted.len());
-    for &(t, _, id) in &sorted[lo..hi] {
-        if t == tool {
-            out.push(id);
-        }
-    }
-}
-
 // First-improvement Or-opt (runs of 1..=3) and symmetric 2-opt with spatial
 // candidate lists and don't-look bits. Scales smoothly past 512 operations
 // without allocating an O(n²) transition matrix.
@@ -377,8 +591,7 @@ fn improve(
     machine: &Timing,
     ops: &[Operation],
     children: &Children,
-    spatial: &Spatial,
-    start_keys: &[[u64; 2]],
+    index: &Index,
     best: Route,
 ) -> Result<Route, CncError> {
     const WORK_BUDGET: usize = 600_000;
@@ -388,30 +601,17 @@ fn improve(
     const EPS: f64 = 1e-9;
 
     let n = ops.len();
-    let end_keys: Vec<[u64; 2]> = ops.iter().map(|op| spatial.keys(machine, op.end)).collect();
-    let mut k0_pairs: Vec<(u64, usize)> = (0..n).map(|i| (start_keys[i][0], i)).collect();
-    k0_pairs.sort_unstable();
-    let by_k0: Vec<usize> = k0_pairs.iter().map(|&(_, i)| i).collect();
-    let mut rank0 = vec![0usize; n];
-    for (r, &id) in by_k0.iter().enumerate() {
-        rank0[id] = r;
-    }
-
-    let mut k1_pairs: Vec<(u64, usize)> = (0..n).map(|i| (start_keys[i][1], i)).collect();
-    k1_pairs.sort_unstable();
-    let by_k1: Vec<usize> = k1_pairs.iter().map(|&(_, i)| i).collect();
-    let mut rank1 = vec![0usize; n];
-    for (r, &id) in by_k1.iter().enumerate() {
-        rank1[id] = r;
-    }
-
-    let mut by_tool: Vec<(usize, u64, usize)> =
-        (0..n).map(|i| (ops[i].tool, start_keys[i][0], i)).collect();
-    by_tool.sort_unstable();
-    let mut rank_tool = vec![0usize; n];
-    for (r, &(_, _, id)) in by_tool.iter().enumerate() {
-        rank_tool[id] = r;
-    }
+    let [curve0, curve1] = &index.curves;
+    let by_tool = &index.tools[0];
+    // Operations starting near the exit of the given operation.
+    let near_exit = |id: usize, out: &mut Vec<usize>| {
+        curve0.gather(curve0.find(0, index.end[id][0]), RADIUS, 0, out);
+        curve1.gather(curve1.find(0, index.end[id][1]), RADIUS, 0, out);
+    };
+    let near_entry = |id: usize, out: &mut Vec<usize>| {
+        curve0.gather(curve0.rank[id], RADIUS, 0, out);
+        curve1.gather(curve1.rank[id], RADIUS, 0, out);
+    };
 
     let link = |a: usize, b: usize| -> f64 {
         if b == n { 0. } else { transition(machine, (a < n).then(|| &ops[a]), &ops[b]) }
@@ -450,9 +650,13 @@ fn improve(
             let mut moved = false;
             if n > 128 {
                 base_nbrs.clear();
-                gather_at(&by_k0, rank0[b], RADIUS, &mut base_nbrs);
-                gather_at(&by_k1, rank1[b], RADIUS, &mut base_nbrs);
-                gather_tool_at(&by_tool, rank_tool[b], ops[b].tool, RADIUS, &mut base_nbrs);
+                near_entry(b, &mut base_nbrs);
+                // A block also fits after an operation that exits near its entry.
+                for (curve, exits) in index.exits.iter().flatten().enumerate() {
+                    let mid = exits.find(0, index.start[b][curve]);
+                    exits.gather(mid, RADIUS, 0, &mut base_nbrs);
+                }
+                by_tool.gather(by_tool.rank[b], RADIUS, ops[b].tool, &mut base_nbrs);
             }
             // Or-opt: relocate a block of 1..=3 operations to its best DAG-legal position.
             for end in first + 1..=(first + 3).min(n) {
@@ -500,11 +704,8 @@ fn improve(
                     let span_hi = hi.min(end.saturating_add(MAX_SPAN));
                     neighbors.clear();
                     neighbors.extend_from_slice(&base_nbrs);
-                    if c != b || end_keys[c] != start_keys[c] {
-                        let m0 = k0_pairs.partition_point(|&(k, _)| k < end_keys[c][0]);
-                        let m1 = k1_pairs.partition_point(|&(k, _)| k < end_keys[c][1]);
-                        gather_at(&by_k0, m0, RADIUS, &mut neighbors);
-                        gather_at(&by_k1, m1, RADIUS, &mut neighbors);
+                    if c != b || index.end[c] != index.start[c] {
+                        near_exit(c, &mut neighbors);
                     }
                     let mut try_k = |k: usize| {
                         if k >= span_lo
@@ -557,14 +758,10 @@ fn improve(
                 let next_op = order[first + 1];
                 let edge_ab = edge_before[first + 1];
                 neighbors.clear();
-                if end_keys[a] == start_keys[a] {
-                    gather_at(&by_k0, rank0[a], RADIUS, &mut neighbors);
-                    gather_at(&by_k1, rank1[a], RADIUS, &mut neighbors);
+                if index.end[a] == index.start[a] {
+                    near_entry(a, &mut neighbors);
                 } else {
-                    let m0 = k0_pairs.partition_point(|&(k, _)| k < end_keys[a][0]);
-                    let m1 = k1_pairs.partition_point(|&(k, _)| k < end_keys[a][1]);
-                    gather_at(&by_k0, m0, RADIUS, &mut neighbors);
-                    gather_at(&by_k1, m1, RADIUS, &mut neighbors);
+                    near_exit(a, &mut neighbors);
                 }
                 let mut gain = EPS * edge_ab.max(1.);
                 let mut best_j = None;
@@ -630,27 +827,43 @@ pub(super) fn schedule(machine: &Timing, ops: &[Operation]) -> Result<Route, Cnc
         return score(machine, ops, order, true);
     }
     let children = Children::new(ops);
-    let spatial = Spatial::new(machine, ops);
-    let start_keys: Vec<[u64; 2]> = ops.iter().map(|op| spatial.keys(machine, op.start)).collect();
-    let (order, forced) = greedy(machine, ops, &children, &spatial, &start_keys, false)?;
+    let index = Index::new(machine, ops);
+    let (order, forced) = greedy(machine, ops, &children, &index, false)?;
     let fast = score(machine, ops, order, false)?;
     // A single ready operation at every step proves the order is unique.
     // No block move is legal, so there is no need for local search.
     if forced {
         return Ok(fast);
     }
-    let (grouped, _) = greedy(machine, ops, &children, &spatial, &start_keys, true)?;
+    let (grouped, _) = greedy(machine, ops, &children, &index, true)?;
     if fast.order == grouped {
-        return improve(machine, ops, &children, &spatial, &start_keys, fast);
+        return improve(machine, ops, &children, &index, fast);
     }
-    let fast = improve(machine, ops, &children, &spatial, &start_keys, fast)?;
-    let grouped = improve(
-        machine,
-        ops,
-        &children,
-        &spatial,
-        &start_keys,
-        score(machine, ops, grouped, false)?,
-    )?;
+    let fast = improve(machine, ops, &children, &index, fast)?;
+    let grouped = improve(machine, ops, &children, &index, score(machine, ops, grouped, false)?)?;
     Ok(if grouped.total_seconds < fast.total_seconds { grouped } else { fast })
+}
+
+#[test]
+fn rank_neighbors_match_an_ordered_set_across_every_level() {
+    for n in [1usize, 63, 64, 65, 4096, 4097, 250_000] {
+        let mut ranks = Ranks::new(n);
+        let mut expected = std::collections::BTreeSet::new();
+        assert_eq!((ranks.next(0), ranks.previous(n)), (None, None));
+        let mut value = 1usize;
+        for step in 0..600usize {
+            value = value.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let i = [(value >> 8) % n, 0, n - 1, 64.min(n - 1)][(step % 9).saturating_sub(5)];
+            if expected.remove(&i) {
+                ranks.remove(i);
+            } else {
+                expected.insert(i);
+                ranks.insert(i);
+            }
+            for at in [0, i, i + 1, (value >> 12) % (n + 1), n] {
+                assert_eq!(ranks.next(at), expected.range(at..).next().copied());
+                assert_eq!(ranks.previous(at), expected.range(..at).next_back().copied());
+            }
+        }
+    }
 }

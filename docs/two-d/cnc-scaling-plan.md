@@ -43,7 +43,7 @@ Add a separate segment-based path API alongside the existing integer polygon API
 
 ## Release checks
 
-Bin Packing 0.9.0 includes large rectangular candidate searches and irregular nesting for production orders. Use the [matching tagged checkout](../releasing.md#build-from-source) for these checks. When updating Bin Packing, change the dependency, both lockfiles and the CI, coverage, proofs and release workflow pins together. Confirm `cargo metadata --locked --all-features --format-version 1` against the tagged checkout before running the suites.
+Bin Packing 0.9.1 includes large rectangular candidate searches and irregular nesting for production orders. Use the [matching tagged checkout](../releasing.md#build-from-source) for these checks. When updating Bin Packing, change the dependency, both lockfiles and the CI, coverage, proofs and release workflow pins together. Confirm `cargo metadata --locked --all-features --format-version 1` against the tagged checkout before running the suites.
 
 To repeat the scale checks, use the following commands with the matching local Bin Packing checkout and the project's build environment.
 

@@ -94,12 +94,7 @@ fn choices(c: &Contour, path_count: usize) -> Vec<Operation> {
 
 // Shortest path through one layer of approved choices per operation, for a
 // fixed topological order. Include feed time because the tool may change.
-pub(super) fn select(
-    t: &Timing,
-    options: &[Vec<Operation>],
-    order: &[usize],
-    ops: &mut [Operation],
-) {
+fn select(t: &Timing, options: &[Vec<Operation>], order: &[usize], ops: &mut [Operation]) {
     let mut offsets = Vec::with_capacity(order.len());
     let mut parents = Vec::with_capacity(order.iter().map(|&id| options[id].len()).sum());
     let mut costs: Vec<f64> = Vec::with_capacity(64);
@@ -124,14 +119,87 @@ pub(super) fn select(
         }
         std::mem::swap(&mut costs, &mut next);
     }
-    let Some((mut choice, _)) = costs.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)) else {
-        return;
-    };
+    let cheapest = costs.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1));
+    let mut choice = cheapest.map_or(0, |(i, _)| i);
     for (k, &id) in order.iter().enumerate().rev() {
         let after = std::mem::take(&mut ops[id].after);
         ops[id] = Operation { after, ..options[id][choice].clone() };
         choice = usize::from(parents[offsets[k] + choice]);
     }
+}
+
+// Pick one approved option per operation and an order for them. The operations
+// start on their first option and only leave it to save time. Small jobs are
+// solved exactly over every option. Otherwise alternate tool selection for a
+// fixed order with bounded reordering.
+pub(super) fn optimize(
+    t: &Timing,
+    options: &[Vec<Operation>],
+    ops: &mut Vec<Operation>,
+) -> Result<Route, CncError> {
+    if options.iter().all(|o| o.len() == 1) {
+        return route::schedule(t, ops);
+    }
+    let adopt = |(route, chosen): (Route, Vec<Operation>), best: Route, ops: &mut Vec<_>| {
+        if route.total_seconds < best.total_seconds {
+            *ops = chosen;
+            route
+        } else {
+            best
+        }
+    };
+    if let Some(choices) = route::exact_choices(t, options, ops)? {
+        let best = route::schedule(t, ops)?;
+        let mut chosen = ops.clone();
+        for &(id, option) in &choices {
+            let after = std::mem::take(&mut chosen[id].after);
+            chosen[id] = Operation { after, ..options[id][option].clone() };
+        }
+        let order = choices.into_iter().map(|(id, _)| id).collect();
+        return Ok(adopt((route::score(t, &chosen, order, true)?, chosen), best, ops));
+    }
+    let best = alternate(t, options, ops)?;
+    // Alternation tends to keep the tools it started with, so also start from the
+    // fastest approved tool for each path.
+    let feed = |op: &Operation| t.machine.tools[op.tool].feed_per_minute;
+    if ops.len() > MULTISTART_LIMIT || options.iter().all(|o| o.iter().all(|c| c.tool == o[0].tool))
+    {
+        return Ok(best);
+    }
+    let fastest = |(op, list): (&Operation, &Vec<Operation>)| {
+        let option = list.iter().rev().max_by(|a, b| feed(a).total_cmp(&feed(b))).unwrap_or(op);
+        Operation { after: op.after.clone(), ..option.clone() }
+    };
+    let mut start: Vec<_> = ops.iter().zip(options).map(fastest).collect();
+    let route = alternate(t, options, &mut start)?;
+    Ok(adopt((route, start), best, ops))
+}
+
+const MULTISTART_LIMIT: usize = 512;
+
+fn alternate(
+    t: &Timing,
+    options: &[Vec<Operation>],
+    ops: &mut Vec<Operation>,
+) -> Result<Route, CncError> {
+    let mut best = route::schedule(t, ops)?;
+    for _ in 0..3 {
+        let mut trial = ops.clone();
+        select(t, options, &best.order, &mut trial);
+        if trial == *ops {
+            break;
+        }
+        let fixed = route::score(t, &trial, best.order.clone(), false)?;
+        let optimized = route::schedule(t, &trial)?;
+        let candidate =
+            if fixed.total_seconds < optimized.total_seconds { fixed } else { optimized };
+        if candidate.total_seconds >= best.total_seconds {
+            break;
+        }
+        best = candidate;
+        *ops = trial;
+    }
+    Ok(best)
 }
 
 /// Optimize travel, entry points and tool assignments on an already cleared sheet.
@@ -190,6 +258,9 @@ pub fn plan_contours(
                 {
                     return Err(bad("incompatible common line"));
                 }
+                if c.after.contains(&group[0]) || a.after.contains(&i) {
+                    return Err(bad("common line cannot be its own prerequisite"));
+                }
                 saved_distance += distance(c.points[0], c.points[1]);
                 group.push(i);
                 index.push(id);
@@ -213,25 +284,7 @@ pub fn plan_contours(
         })
         .collect();
     validate_operations(machine, &ops)?;
-    let mut best = route::schedule(&timing, &ops)?;
-    if options.iter().any(|o| o.len() > 1) {
-        for _ in 0..3 {
-            let mut trial = ops.clone();
-            select(&timing, &options, &best.order, &mut trial);
-            if trial == ops {
-                break;
-            }
-            let fixed = route::score(&timing, &trial, best.order.clone(), false)?;
-            let optimized = route::schedule(&timing, &trial)?;
-            let candidate =
-                if fixed.total_seconds < optimized.total_seconds { fixed } else { optimized };
-            if candidate.total_seconds >= best.total_seconds {
-                break;
-            }
-            best = candidate;
-            ops = trial;
-        }
-    }
+    let best = optimize(&timing, &options, &mut ops)?;
     let paths = groups
         .into_iter()
         .zip(ops)

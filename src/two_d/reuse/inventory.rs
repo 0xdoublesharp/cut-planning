@@ -90,43 +90,23 @@ fn fits(d: &RectDemand2D, width: u32, height: u32, kerf: u32) -> bool {
         || d.can_rotate && fits_orientation(d.height, d.width, width, height, kerf)
 }
 
-fn has_ambiguous_orientation(d: &RectDemand2D, width: u32, height: u32, kerf: u32) -> bool {
-    let check = |pw, ph| {
-        fits_orientation(pw, ph, width, height, 0) && !fits_orientation(pw, ph, width, height, kerf)
-    };
-    check(d.width, d.height) || d.can_rotate && check(d.height, d.width)
-}
-
-// A remnant can fit a small demand but strand a sub-kerf trim on a larger
-// one. On physical failure retry once without ambiguous rows. Zero quantities
-// preserve the stock indices in the returned plan.
-fn schedule(
-    lot: &TwoDProblem,
-    fresh: usize,
+// Remnants shape the whole shortlist and its material ceilings, so they can
+// hide the only layout a saw can cut, or a cheaper one. Plan the purchase
+// without them too, so owning a remnant never makes an order fail or cost more.
+fn cheapest_purchase(
+    source: &TwoDProblem,
+    combined: &TwoDProblem,
     options: &WorkshopOptions,
 ) -> Result<WorkshopPlan, SawPlanError2D> {
-    let result = solve_workshop(lot, TwoDOptions::default(), options);
-    if !matches!(
-        result,
-        Err(SawPlanError2D::NonGuillotine { .. }
-            | SawPlanError2D::NoLayout
-            | SawPlanError2D::BaselineLimit { .. })
-    ) {
-        return result;
+    let mixed = solve_workshop(combined, TwoDOptions::default(), options);
+    let cost = |plan: &WorkshopPlan| plan.best.solution.total_cost;
+    if combined.sheets.len() == source.sheets.len() || mixed.as_ref().is_ok_and(|m| cost(m) == 0.) {
+        return mixed;
     }
-    let mut retry = lot.clone();
-    let mut changed = false;
-    for stock in &mut retry.sheets[fresh..] {
-        let (w, h) = (stock.width, stock.height);
-        if lot.demands.iter().any(|d| has_ambiguous_orientation(d, w, h, stock.kerf)) {
-            stock.quantity = Some(0);
-            changed = true;
-        }
-    }
-    if changed {
-        solve_workshop(&retry, TwoDOptions::default(), options).or(result)
-    } else {
-        result
+    match (mixed, solve_workshop(source, TwoDOptions::default(), options)) {
+        (Ok(mixed), Ok(fresh)) if cost(&fresh) < cost(&mixed) => Ok(fresh),
+        (Err(_), Ok(fresh)) => Ok(fresh),
+        (mixed, _) => mixed,
     }
 }
 
@@ -134,7 +114,8 @@ fn schedule(
 /// material and workshop limits. Identical sizes share one stock row and are
 /// consumed in input order. Up to 32 stock types are searched, including fresh
 /// stock. On larger racks, prioritize the tightest fit for each demand
-/// before filling the remaining slots with other low-waste sizes.
+/// before filling the remaining slots with other low-waste sizes. A plan never
+/// costs more than the same order on fresh stock alone.
 /// Recover only terminal waste from the chosen physical plan. Forecasts do
 /// not consume stock. Persist the returned snapshot atomically in the caller.
 ///
@@ -220,13 +201,13 @@ pub fn solve_with_inventory(
                 stock.quantity = Some(0);
             }
         }
-        schedule(&recovered, fresh, options).ok()
+        solve_workshop(&recovered, TwoDOptions::default(), options).ok()
     } else {
         None
     };
     let workshop = match free {
         Some(plan) => plan,
-        None => schedule(&problem, fresh, options)?,
+        None => cheapest_purchase(source, &problem, options)?,
     };
     let result = &workshop.best;
     let mut consumed = Vec::new();

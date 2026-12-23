@@ -8,25 +8,38 @@ const SAFE_INT_KEYS = new Set([
 ]);
 
 function createPlanner(planJson, SheetCursor) {
-  function encode(payload) {
-    const depths = new WeakMap();
-    const input = JSON.stringify(payload, function (key, value) {
-      const depth = (depths.get(this) ?? -1) + 1;
-      if (depth >= 128) throw new RangeError('input exceeds the supported JSON nesting depth');
-      if (typeof value === 'number') {
-        if (!Number.isFinite(value)) throw new RangeError('all numeric fields must be finite');
-        if (SAFE_INT_KEYS.has(key) && !Number.isSafeInteger(value)) {
-          throw new RangeError(key + ' must be a safe integer');
-        }
-      } else if (value && typeof value === 'object') {
-        if (Object.prototype.toString.call(value) === '[object Number]') {
-          throw new TypeError('numeric fields must be finite primitive numbers');
-        }
-        depths.set(value, depth);
+  // JSON would turn NaN into null and boxed numbers into plain ones. Check the
+  // input first because a replacer callback is several times slower.
+  function check(value, key, depth) {
+    if (depth >= 128) throw new RangeError('input exceeds the supported JSON nesting depth');
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) throw new RangeError('all numeric fields must be finite');
+      if (SAFE_INT_KEYS.has(key) && !Number.isSafeInteger(value)) {
+        throw new RangeError(key + ' must be a safe integer');
       }
-      return value;
-    });
-    return input;
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    if (typeof value.toJSON === 'function') {
+      const json = value.toJSON(key);
+      if (json !== value) return check(json, key, depth);
+    }
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i];
+        if (typeof item !== 'number' || !Number.isFinite(item) || depth === 127) check(item, '', depth + 1);
+      }
+      return;
+    }
+    if (Object.prototype.toString.call(value) === '[object Number]') {
+      throw new TypeError('numeric fields must be finite primitive numbers');
+    }
+    for (const name of Object.keys(value)) check(value[name], name, depth + 1);
+  }
+
+  function encode(payload) {
+    check(payload, '', 0);
+    return JSON.stringify(payload);
   }
 
   function call(payload) {
@@ -108,17 +121,17 @@ function createPlanner(planJson, SheetCursor) {
   function solveWithInventory(problem, inventory, workshop) {
     return call({ inventory: {problem, inventory, workshop: workshop ?? {}} });
   }
-  function solveSpaced(problem, gaps, minimum = 0) {
-    return call({ spaced: {problem, gaps, minimum} });
+  function solveSpaced(problem, gaps, minimum) {
+    return call({ spaced: {problem, gaps, minimum: minimum ?? 0} });
   }
   function planContours(machine, contours, profile) {
     return call({ contours: {machine, contours, profile: profile ?? {}} });
   }
-  function planIrregular(problem, solution, machine, tools, scale = 1, profile) {
-    return call({ nested: {problem, solution, machine, tools, scale, profile: profile ?? {}} });
+  function planIrregular(problem, solution, machine, tools, scale, profile) {
+    return call({ nested: {problem, solution, machine, tools, scale: scale ?? 1, profile: profile ?? {}} });
   }
-  function startIrregular(problem, solution, machine, tools, scale = 1, profile) {
-    return stream(new SheetCursor(encode({ nested: {problem, solution, machine, tools, scale, profile: profile ?? {}} })));
+  function startIrregular(problem, solution, machine, tools, scale, profile) {
+    return stream(new SheetCursor(encode({ nested: {problem, solution, machine, tools, scale: scale ?? 1, profile: profile ?? {}} })));
   }
   function preciseJob(problem, solution, machine, tools, precision, profile) {
     return { precise: {problem, solution, machine, tools, precision: precision ?? {}, profile: profile ?? {}} };

@@ -303,7 +303,7 @@ export function solveSaw(problem: TwoDProblem, saw?: SawPlanOptions2D | null,
   options?: TwoDOptions | null, limits?: CandidateOptions2D | null): EvaluatedSawLayout2D;
 
 export interface Clearance2D { left?: number; right?: number; top?: number; bottom?: number }
-export function solveSpaced(problem: TwoDProblem, gaps: Clearance2D[], minimum?: number): IndexedSolution2D | null;
+export function solveSpaced(problem: TwoDProblem, gaps: Clearance2D[], minimum?: number | null): IndexedSolution2D | null;
 export interface MotionProfile {
   rapid_acceleration?: number | null;
   load_seconds?: number;
@@ -326,11 +326,11 @@ export interface ContourPlan { paths: PlannedPath[]; route: Route; saved_distanc
 export function planContours(machine: Machine, contours: Contour[], profile?: MotionProfile | null): ContourPlan;
 export interface NestedSheet { plan: ContourPlan; placement_indices: number[] }
 export function planIrregular(problem: IrregularProblem, solution: IrregularSolution, machine: Machine,
-  tools: number[][], scale?: number, profile?: MotionProfile | null): NestedSheet[];
+  tools: number[][], scale?: number | null, profile?: MotionProfile | null): NestedSheet[];
 
 /** Validate the complete nest up front, then pull one sheet of toolpaths at a time. */
 export function startIrregular(problem: IrregularProblem, solution: IrregularSolution, machine: Machine,
-  tools: number[][], scale?: number, profile?: MotionProfile | null): SheetStream<NestedSheet>;
+  tools: number[][], scale?: number | null, profile?: MotionProfile | null): SheetStream<NestedSheet>;
 
 export interface PrecisionOptions {
   source_unit?: 'mm' | 'inch';

@@ -1306,6 +1306,76 @@ fn workshop_obeys_staging_and_stops_on_request() {
 }
 
 #[test]
+fn small_racks_reorder_a_layout_before_reporting_failure() {
+    let mut problem = strips(0, 1).problem;
+    problem.sheets[0].width = 1800;
+    problem.sheets[0].height = 1200;
+    problem.demands =
+        [(130, 440, 1), (160, 200, 2), (160, 350, 3), (240, 210, 3), (490, 150, 3), (260, 110, 3)]
+            .map(|(width, height, quantity)| RectDemand2D {
+                name: format!("{width}x{height}"),
+                width,
+                height,
+                quantity,
+                can_rotate: true,
+            })
+            .into();
+    // The larger-piece-first baseline needs more slots. Neither a spent budget
+    // nor a search that ran into the rack limit proves the layout infeasible.
+    for max_states in [0, 4000] {
+        let mut options =
+            WorkshopOptions { max_layouts: 1, max_staged_pieces: 4, ..Default::default() };
+        options.saw.search.max_states = max_states;
+        let relaxed = solve_workshop(&problem, Default::default(), &options).expect("four slots");
+        assert!(relaxed.peak_staged_pieces <= 4);
+        options.max_staged_pieces = 3;
+        if max_states == 0 {
+            options.max_staged_pieces = relaxed.peak_staged_pieces;
+        }
+        let plan = solve_workshop(&problem, Default::default(), &options).expect("small rack");
+        assert!(plan.peak_staged_pieces <= options.max_staged_pieces);
+        assert_eq!(plan.steps.len(), plan.best.plan.counts.cuts);
+        let job = SawJob2D {
+            problem: problem.clone(),
+            layouts: plan.best.solution.layouts.iter().map(SawLayout2D::from).collect(),
+            stock_indices: plan.best.stock_indices.clone(),
+            demand_indices: plan.best.demand_indices.clone(),
+        };
+        replay(&job, &plan.best.plan);
+    }
+}
+
+#[test]
+fn default_budget_completes_the_beam_on_a_mixed_sheet() {
+    let job = layout_job(
+        600,
+        400,
+        0,
+        &[
+            (0, 0, 245, 170),
+            (0, 170, 245, 101),
+            (0, 271, 520, 129),
+            (520, 271, 23, 29),
+            (520, 300, 23, 100),
+            (543, 0, 57, 62),
+            (543, 62, 57, 28),
+            (543, 178, 57, 80),
+            (543, 258, 36, 72),
+            (579, 258, 21, 72),
+            (543, 330, 57, 30),
+            (543, 360, 57, 40),
+        ],
+    );
+    let plan = plan_saw_cuts(&job, &Default::default()).expect("mixed sheet");
+    replay(&job, &plan);
+    // An unpaced beam runs out of budget with only partial states and returns
+    // the rescheduled baseline at an effort of 112.
+    assert!(plan.effort_score <= 107., "{}", plan.effort_score);
+    assert!(!plan.search.budget_exhausted);
+    assert_eq!(plan.search.optimality, SawOptimality2D::Heuristic);
+}
+
+#[test]
 fn fixed_layout_pass_bound_accounts_for_outer_margins() {
     for (cols, rows) in [(4, 1), (8, 1), (4, 2), (6, 3), (8, 4)] {
         let job = plywood(cols, rows);
@@ -2019,4 +2089,102 @@ fn saw_options_reject_unknown_json_fields() {
     assert!(serde_json::from_str::<SawPlanOptions2D>(r#"{"unknown": true}"#).is_err());
     assert!(serde_json::from_str::<SawWeights2D>(r#"{"unknown": 1.0}"#).is_err());
     assert!(serde_json::from_str::<SawSearchLimits2D>(r#"{"unknown": 1}"#).is_err());
+}
+
+fn order(stock: (u32, u32, u32, bool), parts: &[(u32, u32, usize, bool)]) -> TwoDProblem {
+    let (width, height, kerf, edge_kerf_relief) = stock;
+    TwoDProblem {
+        sheets: vec![Sheet2D {
+            name: "stock".into(),
+            width,
+            height,
+            cost: 1.,
+            quantity: None,
+            kerf,
+            edge_kerf_relief,
+        }],
+        demands: parts
+            .iter()
+            .map(|&(width, height, quantity, can_rotate)| RectDemand2D {
+                name: format!("{width}x{height}"),
+                width,
+                height,
+                quantity,
+                can_rotate,
+            })
+            .collect(),
+    }
+}
+
+// The packing solver may leave a strip narrower than the blade, or hang a part
+// over a relieved edge. Both orders can be cut, so neither may fail.
+#[test]
+fn orders_whose_packed_layouts_cannot_be_sawn_still_get_a_plan() {
+    let strict =
+        order((96, 119, 4, false), &[(33, 54, 1, false), (96, 27, 5, true), (40, 56, 4, false)]);
+    let relieved =
+        order((138, 71, 5, true), &[(11, 32, 3, false), (32, 10, 5, false), (45, 42, 2, false)]);
+    for problem in [strict, relieved] {
+        let packed = cut_planning::two_d::solve_2d_indexed(
+            &problem,
+            cut_planning::two_d::TwoDOptions { guillotine_required: true, ..Default::default() },
+        )
+        .expect("packed");
+        let job = SawJob2D::from_indexed(&problem, &packed);
+        assert!(plan_saw_cuts(&job, &Default::default()).is_err());
+
+        let check = |best: &EvaluatedSawLayout2D| {
+            assert_eq!(best.solution.algorithm, "sawn_guillotine");
+            assert!(best.solution.guillotine && best.solution.unplaced.is_empty());
+            let mut placed = vec![0; problem.demands.len()];
+            best.demand_indices.iter().flatten().for_each(|&row| placed[row] += 1);
+            assert!(placed.iter().zip(&problem.demands).all(|(&n, d)| n == d.quantity));
+        };
+        let saw = solve_saw(&problem, Default::default(), &Default::default(), &Default::default());
+        check(&saw.expect("saw plan"));
+        // A cap spent on layouts no saw can cut still leaves one sawn attempt.
+        for max_layouts in [1, 16] {
+            let options = WorkshopOptions { max_layouts, ..Default::default() };
+            let plan = solve_workshop(&problem, Default::default(), &options).expect("workshop");
+            check(&plan.best);
+            assert_eq!(plan.steps.len(), plan.best.plan.counts.cuts);
+        }
+        let by_count =
+            solve_workshop_by_sheet_count(&problem, Default::default(), &Default::default(), None)
+                .expect("comparison");
+        assert!(by_count.is_sorted_by_key(|p| p.best.solution.sheet_count));
+
+        let sheets = by_count[0].best.solution.sheet_count;
+        for (max_sheet_count, max_material_cost, max_waste_area) in
+            [(Some(sheets - 1), None, None), (None, Some(0.5), None), (None, None, Some(1))]
+        {
+            let limits = cut_planning::two_d::CandidateOptions2D {
+                max_sheet_count,
+                max_material_cost,
+                max_waste_area,
+                ..Default::default()
+            };
+            assert!(
+                solve_saw(&problem, Default::default(), &limits, &Default::default()).is_err(),
+                "explicit ceilings stay hard"
+            );
+        }
+    }
+}
+
+#[test]
+fn sawn_layouts_respect_supply_rotation_and_job_size() {
+    let mut problem =
+        order((96, 119, 4, false), &[(33, 54, 1, false), (96, 27, 5, true), (40, 56, 4, false)]);
+    let solve = |p: &TwoDProblem| {
+        solve_saw(p, Default::default(), &Default::default(), &Default::default())
+    };
+    let sheets = solve(&problem).expect("open supply").solution.sheet_count;
+    problem.sheets[0].quantity = Some(sheets);
+    assert_eq!(solve(&problem).expect("enough stock").solution.sheet_count, sheets);
+    problem.sheets[0].quantity = Some(1);
+    assert!(solve(&problem).is_err());
+    // A sliver beside the only possible position can never be cut away.
+    assert!(solve(&order((96, 119, 4, false), &[(94, 50, 1, false)])).is_err());
+    assert!(solve(&order((96, 119, 4, false), &[(94, 50, 600, false)])).is_err());
 }

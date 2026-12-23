@@ -31,7 +31,7 @@ cutting time before you buy the plywood.
 
 | Runtime | Install |
 | --- | --- |
-| Rust 1.99+ | `cargo add cut-planning@0.2` |
+| Rust 1.99+ | `cargo add cut-planning` |
 | Node.js 18+ | `npm install @0xdoublesharp/cut-planning` |
 | Browser, worker, or Node.js 18+ | `npm install @0xdoublesharp/cut-planning-wasm` |
 
@@ -80,10 +80,12 @@ After accepting a plan, save `available` and `next_id` together for the next job
 For prepared CNC paths, `planRoute` looks for the fastest order
 while respecting prerequisites. It uses exact search through 14 operations
 and can handle up to 20 exactly when dependencies narrow the choices.
-Through 512 operations, the planner also tries moving groups of operations
-on heuristic routes. Larger sheets compare two spatial searches, one favoring
-the mounted tool. Each sheet accepts up to 250,000 operations and 4 million
-prerequisite references. Contour input allows 4 million vertices per sheet.
+Heuristic routes compare two searches, one favoring the mounted tool, and try
+moving and reversing groups of operations within a fixed work limit. Above 512
+operations the searches sample nearby paths. Each sheet accepts up to 250,000
+operations and 4 million prerequisite references. Contour input allows
+4 million vertices per sheet. Small contour jobs are solved exactly over every
+sampled entry, direction, approved tool and order.
 For dense contours the planner samples fewer entry points to keep at most
 2 million entry and tool combinations. Every approved tool remains eligible.
 A true `exact_order` confirms a minimum time under the machine profile.
@@ -203,10 +205,10 @@ These checks do not establish that every schedule is optimal.
 
 ### Test coverage
 
-[![Rust lines 99.64%, branches 99.04%](https://img.shields.io/badge/Rust_0.3.0-99.64%25_lines_%C2%B7_99.04%25_branches-brightgreen)](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml)
+[![Rust lines 99.71%, branches 99.34%](https://img.shields.io/badge/Rust_0.3.1-99.71%25_lines_%C2%B7_99.34%25_branches-brightgreen)](https://github.com/0xdoublesharp/cut-planning/actions/workflows/coverage.yml)
 
-The 0.3.0 snapshot on macOS ARM64 covered 4,132 of 4,147 production Rust
-lines and 1,137 of 1,148 branches. [CI](.github/workflows/coverage.yml) checks both against a
+The 0.3.1 snapshot on macOS ARM64 covered 4,507 of 4,520 production Rust
+lines and 1,210 of 1,218 branches. [CI](.github/workflows/coverage.yml) checks both against a
 99% minimum with all features enabled. The [measurement](scripts/check-coverage.sh)
 excludes test code. JavaScript, WebAssembly, and browser checks run separately.
 

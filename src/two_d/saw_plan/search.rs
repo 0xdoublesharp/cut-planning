@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use super::geometry::{Cut, Piece, Split, cut_candidates, split_at, splits};
@@ -46,20 +46,38 @@ impl Workspace {
 
 // Ancestry operation IDs are trace-local. They do not change any future move;
 // the retained representative supplies its own valid creating-cut dependencies.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ReadyKey {
     id: WorkpieceId2D,
     stock_index: usize,
-    parts: Vec<usize>,
+    parts: Rc<[usize]>,
     orientation: u8,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+// Sequential search never touches a later sheet before finishing this one, so
+// the pieces of the next sheet to cut determine every other ready workpiece.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct FutureKey {
     ready: Vec<ReadyKey>,
     next_sheet: Option<usize>,
     active_setup: Option<(SawSetupKind2D, u32)>,
     used_accessories: u8,
+}
+
+// Fold the fields that usually differ into one word. Equality still compares
+// every field, so a collision costs time and never merges two futures.
+impl std::hash::Hash for FutureKey {
+    fn hash<H: std::hash::Hasher>(&self, hasher: &mut H) {
+        let mix = |hash: u64, [a, b]: [u32; 2]| {
+            (hash.rotate_left(5) ^ (u64::from(a) << 32 | u64::from(b)))
+                .wrapping_mul(0x517c_c1b7_2722_0a95)
+        };
+        let setup = self.active_setup.map_or([0, 0], |(kind, distance)| [kind as u32, distance]);
+        hasher.write_u64(self.ready.iter().fold(mix(0, setup), |hash, piece| {
+            let b = piece.id.bounds;
+            mix(mix(mix(hash, [b.x, b.y]), [b.width, b.height]), [piece.orientation.into(), 0])
+        }));
+    }
 }
 
 fn future_key(
@@ -70,30 +88,29 @@ fn future_key(
     job: &SawJob2D,
     options: &SawPlanOptions2D,
 ) -> FutureKey {
+    debug_assert!(!options.batch_across_sheets);
     let change = transition(state, index, split.cut, edge, options);
-    let mut ready: Vec<_> = state
-        .ready
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| *i != index)
-        .map(|(_, p)| ReadyKey {
-            id: p.id,
-            stock_index: job.stock_indices[p.id.sheet_index],
-            parts: p.parts.clone(),
-            orientation: p.orientation,
-        })
-        .collect();
-    ready.extend(split.children.iter().filter(|p| !p.terminal(job)).map(|p| ReadyKey {
+    let key = |p: &Piece, orientation| ReadyKey {
         id: p.id,
         stock_index: job.stock_indices[p.id.sheet_index],
-        parts: p.parts.clone(),
-        orientation: change.orientation,
-    }));
-    ready.sort();
+        parts: Rc::clone(&p.parts),
+        orientation,
+    };
+    let rest = || state.ready.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, p)| p);
+    let children = || split.children.iter().filter(|p| !p.terminal(job));
+    // Ready pieces are sorted by sheet, but the last cut on a sheet moves on.
+    let sheet = children().map(|p| p.id.sheet_index).chain(rest().map(|p| p.id.sheet_index)).min();
+    let mut ready: Vec<_> = rest()
+        .take_while(|p| Some(p.id.sheet_index) == sheet)
+        .map(|p| key(p, p.orientation))
+        .collect();
+    ready.extend(
+        children().filter(|p| Some(p.id.sheet_index) == sheet).map(|p| key(p, change.orientation)),
+    );
+    // Workpieces are disjoint, so their identities are a total order.
+    ready.sort_unstable_by_key(|p| p.id);
     FutureKey {
-        next_sheet: (!options.batch_across_sheets)
-            .then(|| ready.first().map(|p| p.id.sheet_index))
-            .flatten(),
+        next_sheet: sheet,
         ready,
         active_setup: Some((change.setup.kind, change.setup.distance)),
         used_accessories: change.used_accessories,
@@ -110,23 +127,24 @@ fn dominates(a: SawCounts2D, b: SawCounts2D) -> bool {
 
 #[derive(Default)]
 struct DominanceTable {
-    entries: BTreeMap<FutureKey, Vec<SawCounts2D>>,
+    entries: HashMap<Rc<FutureKey>, Vec<SawCounts2D>>,
     units: usize,
     peak_units: usize,
     saturated: bool,
+    // The last admitted move beat a recorded one with the same future.
+    displaced: bool,
 }
 
 impl DominanceTable {
-    // For R ready pieces and D total descriptor/part-index units, key construction
-    // copies O(D) units and sorts in O(R log R * C), where C bounds one ready-piece
-    // descriptor comparison. Tree lookup/insertion costs O(D log K + F) for K keys
-    // and an F-entry Pareto front; inserting a new key also copies O(D) units.
-    // After admission, the caller filters S retained successors in O(S * D) key
-    // comparison work. These costs include variable-sized keys, not just counts.
+    // For R ready pieces on the current sheet, key construction, hashing and
+    // lookup cost O(R log R). Part lists are shared, so a match compares them by
+    // pointer. The caller only filters its S retained successors after a move
+    // displaced an entry, or once the table can no longer record every key.
     // Keys and Pareto fronts consume at most 65,536 scalar storage units, excluding
     // allocator overhead, traces, beam storage and the separate geometry cache.
     // Once full, uncached moves remain eligible: memory pressure never discards a state.
-    fn admit(&mut self, key: &FutureKey, counts: SawCounts2D) -> bool {
+    fn admit(&mut self, key: &Rc<FutureKey>, counts: SawCounts2D) -> bool {
+        self.displaced = false;
         if let Some(front) = self.entries.get_mut(key) {
             if front.iter().any(|&old| dominates(old, counts)) {
                 return false;
@@ -140,6 +158,7 @@ impl DominanceTable {
             front.retain(|&old| !dominates(counts, old));
             front.push(counts);
             self.units = new_units;
+            self.displaced = removed > 0;
         } else {
             let units = 16 + key.ready.iter().map(|p| 8 + p.parts.len()).sum::<usize>() + 5;
             // Each key costs at least 21 units, so the unit cap also bounds key count.
@@ -147,7 +166,7 @@ impl DominanceTable {
                 self.saturated = true;
                 return true;
             }
-            self.entries.insert(key.clone(), vec![counts]);
+            self.entries.insert(Rc::clone(key), vec![counts]);
             self.units += units;
         }
         self.peak_units = self.peak_units.max(self.units);
@@ -298,7 +317,7 @@ fn baseline_frame(
 
 fn occupied(job: &SawJob2D, piece: &Piece) -> [u32; 4] {
     let mut bounds = [u32::MAX, u32::MAX, 0, 0];
-    for &i in &piece.parts {
+    for &i in piece.parts.iter() {
         let part = &job.layouts[piece.id.sheet_index].placements[i];
         bounds[0] = bounds[0].min(part.x);
         bounds[1] = bounds[1].min(part.y);
@@ -610,6 +629,76 @@ struct ScheduledMove {
     counts: SawCounts2D,
 }
 
+fn cut_tree(schedule: &State) -> BTreeMap<WorkpieceId2D, Cut> {
+    let mut tree = BTreeMap::new();
+    let mut cursor = schedule.trace.as_deref();
+    while let Some(trace) = cursor {
+        for op in &trace.operations {
+            if let SawAction2D::Cut { axis, kerf_region, .. } = op.action {
+                tree.insert(op.workpiece, Cut { axis, band: kerf_region });
+            }
+        }
+        cursor = trace.previous.as_deref();
+    }
+    tree
+}
+
+// Replay a validated tree in the order that needs the fewest rack slots. The
+// waiting sibling holds one slot, so finish the child with the smaller
+// requirement first. This is optimal for a fixed tree, one sheet at a time. It
+// is a fallback for small racks and costs one move per cut, outside the budget.
+fn schedule_for_rack(
+    start: &State,
+    schedule: &State,
+    job: &SawJob2D,
+    o: &SawPlanOptions2D,
+    stops: StopLimits,
+    space: Workspace,
+) -> Option<State> {
+    let tree = cut_tree(schedule);
+    // Parents precede children, so a reverse scan resolves every requirement.
+    let mut order: Vec<Rc<Piece>> = start.ready.clone();
+    let mut splits = BTreeMap::new();
+    let mut next = 0;
+    while let Some(piece) = order.get(next).cloned() {
+        let split = split_at(job, &piece, *tree.get(&piece.id)?)?;
+        order.extend(split.children.iter().filter(|p| !p.terminal(job)).cloned().map(Rc::new));
+        splits.insert(piece.id, split);
+        next += 1;
+    }
+    let mut slots = BTreeMap::<WorkpieceId2D, usize>::new();
+    for piece in order.iter().rev() {
+        let mut needs: Vec<_> =
+            splits[&piece.id].children.iter().filter_map(|p| slots.get(&p.id).copied()).collect();
+        needs.sort_unstable();
+        let need = match needs[..] {
+            [low, high] => high.max(low + 1),
+            [only] => only,
+            _ => 1,
+        };
+        slots.insert(piece.id, need);
+    }
+    let mut state = start.clone();
+    let mut stack: Vec<_> = start.ready.iter().rev().map(|p| p.id).collect();
+    while let Some(id) = stack.pop() {
+        let index = state.ready.binary_search_by_key(&id, |p| p.id).ok()?;
+        let split = &splits[&id];
+        let edge = edges(&state.ready[index], split.cut, o.machine, stops)
+            .map(|edge| (edge, transition(&state, index, split.cut, edge, o).counts))
+            .min_by(|a, b| compare_counts(a.1, b.1, o))?
+            .0;
+        state = apply(&state, index, split, edge, job, o);
+        if state.staged > space.staged_pieces {
+            return None;
+        }
+        let mut children: Vec<_> =
+            split.children.iter().filter(|p| slots.contains_key(&p.id)).map(|p| p.id).collect();
+        children.sort_by_key(|id| std::cmp::Reverse(slots[id]));
+        stack.extend(children);
+    }
+    Some(state)
+}
+
 // Schedule the validated baseline tree without enumerating alternate decompositions.
 // Candidate scoring shares the optimization budget; only selected states allocate traces.
 fn schedule_baseline_tree(
@@ -624,16 +713,7 @@ fn schedule_baseline_tree(
     if *explored == o.search.max_states {
         return None;
     }
-    let mut tree = BTreeMap::new();
-    let mut cursor = baseline.trace.as_deref();
-    while let Some(trace) = cursor {
-        for op in &trace.operations {
-            if let SawAction2D::Cut { axis, kerf_region, .. } = op.action {
-                tree.insert(op.workpiece, Cut { axis, band: kerf_region });
-            }
-        }
-        cursor = trace.previous.as_deref();
-    }
+    let tree = cut_tree(baseline);
     let mut tree_splits: BTreeMap<WorkpieceId2D, Rc<Split>> = BTreeMap::new();
     let mut state = start.clone();
     while !state.ready.is_empty() {
@@ -676,10 +756,20 @@ fn schedule_baseline_tree(
     Some(state)
 }
 
+// Partial states are worthless once the budget runs out. Narrow the beam when
+// repeating the cost of this level for every remaining cut would exhaust it.
+fn affordable_width(beam: &[State], spent: usize, left: usize, limit: usize) -> usize {
+    // A cut splits one workpiece, so a group of p parts needs at least p - 1.
+    let cuts = |s: &State| s.ready.iter().map(|p| p.parts.len().max(2) - 1).sum::<usize>();
+    let levels = beam.iter().map(cuts).max().unwrap_or(0).saturating_sub(1);
+    let affordable = left.saturating_mul(beam.len()) / levels.saturating_mul(spent).max(1);
+    affordable.clamp(1, limit)
+}
+
 // A ranked move borrows its parent and shares cached geometry. Only retained
 // moves allocate operation traces and ready-workpiece vectors.
 struct BeamMove<'a> {
-    key: Option<FutureKey>,
+    key: Option<Rc<FutureKey>>,
     state: &'a State,
     index: usize,
     split: Rc<Split>,
@@ -713,7 +803,13 @@ pub(super) fn plan_with_stops(
         schedule_baseline_tree(&start, &baseline, job, o, &mut explored_states, stops, space);
     // The depth-first baseline still supplies a tree even when its original
     // order exceeds rack capacity. Only feasible schedules may win.
-    let mut incumbent = (baseline.peak_staged <= space.staged_pieces).then_some(baseline);
+    let mut incumbent = if baseline.peak_staged <= space.staged_pieces {
+        Some(baseline)
+    } else if scheduled.is_none() {
+        schedule_for_rack(&start, &baseline, job, o, stops, space)
+    } else {
+        None
+    };
     if let Some(scheduled) = scheduled
         && incumbent.as_ref().is_none_or(|old| compare(&scheduled, old, o).is_lt())
     {
@@ -742,6 +838,8 @@ pub(super) fn plan_with_stops(
                 && incumbent.as_ref().is_none_or(|old| compare(&trimmed, old, o).is_lt())
             {
                 incumbent = Some(trimmed);
+            } else if incumbent.is_none() {
+                incumbent = schedule_for_rack(&start, &trimmed, job, o, stops, space);
             }
         }
     }
@@ -759,6 +857,7 @@ pub(super) fn plan_with_stops(
         // benefited, so batched beams bypass key construction and table work.
         let mut dominance = (!o.batch_across_sheets).then(DominanceTable::default);
         let mut successors: Vec<BeamMove<'_>> = Vec::new();
+        let before = explored_states;
         for state in &beam {
             let can_open = space.can_open(state);
             for (index, piece) in state.ready.iter().enumerate() {
@@ -794,7 +893,7 @@ pub(super) fn plan_with_stops(
                             }
                         } else {
                             let key = if let Some(dominance) = dominance.as_mut() {
-                                let key = future_key(state, index, split, edge, job, o);
+                                let key = Rc::new(future_key(state, index, split, edge, job, o));
                                 let admitted = dominance.admit(&key, counts);
                                 dominated_states += usize::from(!admitted);
                                 peak_dominance_units =
@@ -803,9 +902,11 @@ pub(super) fn plan_with_stops(
                                 if !admitted {
                                     continue;
                                 }
-                                successors.retain(|m| {
-                                    m.key.as_ref() != Some(&key) || !dominates(counts, m.counts)
-                                });
+                                if dominance.displaced || dominance.saturated {
+                                    successors.retain(|m| {
+                                        !dominates(counts, m.counts) || m.key.as_ref() != Some(&key)
+                                    });
+                                }
                                 Some(key)
                             } else {
                                 None
@@ -830,9 +931,15 @@ pub(super) fn plan_with_stops(
             }
         }
         successors.sort_by(|a, b| compare_counts(a.counts, b.counts, o));
-        if successors.len() > o.search.beam_width {
+        let width = affordable_width(
+            &beam,
+            explored_states - before,
+            o.search.max_states - explored_states,
+            o.search.beam_width,
+        );
+        if successors.len() > width {
             beam_pruned = true;
-            successors.truncate(o.search.beam_width);
+            successors.truncate(width);
         }
         beam = successors
             .into_iter()
@@ -909,7 +1016,7 @@ mod tests {
                     bounds: SawRect2D { x: 0, y: 0, width: 20, height: 20 },
                 },
                 stock_index: 0,
-                parts: vec![0, 1],
+                parts: [0, 1].into(),
                 orientation: 0,
             }],
             next_sheet: Some(0),
@@ -969,7 +1076,7 @@ mod tests {
             match mutation {
                 0 => changed.ready[0].id.sheet_index = 1,
                 1 => changed.ready[0].stock_index = 1,
-                2 => changed.ready[0].parts = vec![2, 3],
+                2 => changed.ready[0].parts = [2, 3].into(),
                 3 => changed.ready[0].orientation = 2,
                 4 => changed.next_sheet = None,
                 5 => changed.active_setup = Some((SawSetupKind2D::CrosscutStop, 10)),
@@ -982,7 +1089,7 @@ mod tests {
 
     #[test]
     fn dominance_keeps_tradeoffs_and_bypasses_full_tables() {
-        let key = key();
+        let key = Rc::new(key());
         let mut table = DominanceTable::default();
         let cuts = SawCounts2D { cuts: 2, rotations: 0, ..Default::default() };
         let turns = SawCounts2D { cuts: 1, rotations: 1, ..Default::default() };
@@ -992,16 +1099,17 @@ mod tests {
         assert_eq!(table.entries[&key].len(), 2);
         // Fill the remaining space. An incomparable state must still be explored,
         // without evicting or recording a partial frontier.
-        let mut filling = key.clone();
-        filling.ready[0].parts = vec![0; 65536 - table.units - 29];
-        assert!(table.admit(&filling, cuts));
+        let mut filling = FutureKey::clone(&key);
+        filling.ready[0].parts = vec![0; 65536 - table.units - 29].into();
+        assert!(table.admit(&Rc::new(filling), cuts));
         assert_eq!(table.units, 65536);
         let setup = SawCounts2D { initial_setups: 1, ..Default::default() };
         assert!(table.admit(&key, setup));
         assert_eq!(table.entries[&key], [cuts, turns]);
         assert!(table.saturated);
-        let mut oversized = key.clone();
-        oversized.ready[0].parts = vec![0; 65536];
+        let mut oversized = FutureKey::clone(&key);
+        oversized.ready[0].parts = vec![0; 65536].into();
+        let oversized = Rc::new(oversized);
         assert!(table.admit(&oversized, cuts));
         assert!(table.saturated);
         assert!(table.peak_units <= 65536);

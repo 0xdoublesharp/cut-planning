@@ -360,9 +360,6 @@ fn schedule(
     }
     let mut timing = Timing::new(machine, profile)?;
     timing.axes = Some(&axes);
-    let has_tool_choice = paths
-        .iter()
-        .any(|path| tools[layout.placements[path.placement_index].demand_index].len() > 1);
     let mut ops = Vec::with_capacity(paths.len());
     for path in paths.iter() {
         let start = [
@@ -379,31 +376,17 @@ fn schedule(
         });
     }
     validate_operations(machine, &ops)?;
-    let mut best = route::schedule(&timing, &ops)?;
-    if has_tool_choice {
-        let choices: Vec<Vec<Operation>> = paths
-            .iter()
-            .zip(&ops)
-            .map(|(path, op)| {
-                tools[layout.placements[path.placement_index].demand_index]
-                    .iter()
-                    .map(|&tool| Operation { tool, after: vec![], ..*op })
-                    .collect()
-            })
-            .collect();
-        let mut trial = ops.clone();
-        contours::select(&timing, &choices, &best.order, &mut trial);
-        if trial != ops {
-            let fixed = route::score(&timing, &trial, best.order.clone(), false)?;
-            let reordered = route::schedule(&timing, &trial)?;
-            let candidate =
-                if fixed.total_seconds < reordered.total_seconds { fixed } else { reordered };
-            if candidate.total_seconds < best.total_seconds {
-                best = candidate;
-                ops = trial;
-            }
-        }
-    }
+    let choices: Vec<Vec<Operation>> = paths
+        .iter()
+        .zip(&ops)
+        .map(|(path, op)| {
+            tools[layout.placements[path.placement_index].demand_index]
+                .iter()
+                .map(|&tool| Operation { tool, after: vec![], ..*op })
+                .collect()
+        })
+        .collect();
+    let best = contours::optimize(&timing, &choices, &mut ops)?;
     for (path, op) in paths.iter_mut().zip(ops) {
         path.tool = op.tool;
     }

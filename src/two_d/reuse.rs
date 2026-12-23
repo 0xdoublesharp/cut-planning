@@ -369,7 +369,9 @@ fn allocate(
     Ok(result)
 }
 
-fn remaining(extent: u32, size: u32, kerf: u32, relief: bool) -> Option<u32> {
+// Material left beside a part after freeing it, or None when the strip is
+// narrower than the blade and cannot be cut away.
+pub(super) fn remaining(extent: u32, size: u32, kerf: u32, relief: bool) -> Option<u32> {
     if size > extent {
         return None;
     }

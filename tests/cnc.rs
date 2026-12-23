@@ -22,6 +22,21 @@ fn point(x: u32, tool: usize) -> Operation {
 }
 
 #[test]
+fn straight_cuts_accept_lengths_rounded_by_other_hypot_implementations() {
+    let route = |distance| {
+        let op = Operation { tool: 0, start: [0, 0], end: [7, 7], distance, after: vec![] };
+        plan_route(&machine(0.), &[op])
+    };
+    // Math.hypot(7, 7) in V8 is one ULP below the correctly rounded diagonal.
+    let javascript = 9.899494936611664;
+    assert!(javascript < 98f64.sqrt());
+    assert_eq!(route(javascript).expect("diagonal").cutting_seconds, javascript);
+    for short in [0., 9.8994949, f64::NAN] {
+        assert!(matches!(route(short), Err(CncError::InvalidOperation { index: 0, .. })));
+    }
+}
+
+#[test]
 fn tool_cost_can_outweigh_a_shorter_move() {
     let ops = [point(1, 0), point(2, 1), point(3, 0)];
     let short = plan_route(&machine(0.), &ops).expect("short");
@@ -1327,4 +1342,151 @@ fn precise_irregular_sheet_above_exact_limit_uses_physical_spatial_coords() {
     .expect("precise route > 20 ops");
     assert_eq!(sheets[0].paths.len(), 25);
     assert!(!sheets[0].route.exact_order);
+}
+
+// Entry, direction, tool and order interact. Compare small jobs with every
+// combination, and larger ones with each path fixed to its fastest tool.
+#[test]
+fn small_contour_jobs_choose_the_best_entries_tools_and_order_together() {
+    use cut_planning::two_d::cnc::{Contour, plan_contours};
+    fn search(
+        m: &Machine,
+        paths: &[Contour],
+        done: usize,
+        last: Option<([u32; 2], usize)>,
+        best: &mut f64,
+        time: f64,
+    ) {
+        if done + 1 == 1 << paths.len() {
+            *best = best.min(time);
+        }
+        let gap = |a: [u32; 2], b: [u32; 2]| {
+            f64::from(a[0].abs_diff(b[0])).hypot(f64::from(a[1].abs_diff(b[1])))
+        };
+        for (i, c) in paths.iter().enumerate() {
+            if done & (1 << i) != 0 || c.after.iter().any(|p| done & (1 << p) == 0) {
+                continue;
+            }
+            let mut ring = c.points.clone();
+            ring.extend(c.closed.then_some(c.points[0]));
+            let length: f64 = ring.windows(2).map(|p| gap(p[0], p[1])).sum();
+            let ends: Vec<_> = if c.closed {
+                c.points.iter().map(|&p| (p, p)).collect()
+            } else if c.reversible {
+                vec![(c.points[0], c.points[1]), (c.points[1], c.points[0])]
+            } else {
+                vec![(c.points[0], c.points[1])]
+            };
+            for &tool in &c.tools {
+                for &(start, end) in &ends {
+                    let change = last.is_some_and(|(_, old)| old != tool);
+                    let cost = gap(last.map_or([0, 0], |l| l.0), start) / m.rapid_per_minute * 60.
+                        + if change { m.change_seconds } else { 0. }
+                        + m.engage_seconds
+                        + length / m.tools[tool].feed_per_minute * 60.;
+                    search(m, paths, done | 1 << i, Some((end, tool)), best, time + cost);
+                }
+            }
+        }
+    }
+    for seed in 0..60u32 {
+        let v = |i: u32, n: u32| (seed.wrapping_mul(2_654_435_761).rotate_left(i * 5) >> 7) % n;
+        let mut m = machine(f64::from(v(0, 12)));
+        m.tools = [40. + f64::from(v(1, 300)), 90., 200.]
+            .map(|feed_per_minute| Tool { feed_per_minute, clearance: 0 })
+            .to_vec();
+        let paths: Vec<_> = (0..4)
+            .map(|i| {
+                let (x, y) = (v(i + 2, 80), v(i + 9, 80));
+                let closed = v(i + 4, 2) == 0;
+                let corners = vec![[x, y], [x + 9, y], [x + 9, y + 20], [x, y + 20]];
+                Contour {
+                    points: if closed { corners } else { vec![[x, y], [x + 30, y + 5]] },
+                    closed,
+                    reversible: v(i + 3, 3) > 0,
+                    tools: vec![v(i, 3) as usize, (v(i, 3) as usize + 1) % 3],
+                    after: if i == 3 { vec![v(5, 3) as usize] } else { vec![] },
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let plan = plan_contours(&m, &paths, Default::default()).expect("contours");
+        let mut best = f64::INFINITY;
+        search(&m, &paths, 0, None, &mut best, 0.);
+        assert!(plan.route.exact_order);
+        assert!((plan.route.total_seconds - best).abs() < 1e-9 * best, "seed {seed}");
+    }
+    let mut m = machine(1.);
+    m.tools = [60., 6_000.].map(|f| Tool { feed_per_minute: f, clearance: 0 }).to_vec();
+    m.change_seconds = 1_000.;
+    let mut paths: Vec<_> = (0..40)
+        .map(|i| Contour {
+            points: vec![[i * 10, 0], [i * 10, 50]],
+            reversible: true,
+            tools: vec![0, 1],
+            ..Default::default()
+        })
+        .collect();
+    let free = plan_contours(&m, &paths, Default::default()).expect("free tools");
+    paths.iter_mut().for_each(|c| c.tools = vec![1]);
+    let fast = plan_contours(&m, &paths, Default::default()).expect("fast tool");
+    assert!(free.route.total_seconds <= fast.route.total_seconds);
+}
+
+#[test]
+fn a_shared_line_cannot_wait_for_itself() {
+    use cut_planning::two_d::cnc::{Contour, plan_contours};
+    let line = |after| Contour {
+        points: vec![[0, 0], [9, 0]],
+        reversible: true,
+        tools: vec![0],
+        common_line: Some("edge".into()),
+        after,
+        ..Default::default()
+    };
+    let other = Contour { common_line: None, ..line(vec![]) };
+    for pair in [[line(vec![2]), line(vec![])], [line(vec![]), line(vec![1])]] {
+        let [first, second] = pair;
+        let error =
+            plan_contours(&machine(0.), &[other.clone(), first, second], Default::default())
+                .expect_err("one pass");
+        assert!(matches!(error, CncError::InvalidOperation { index: 2, .. }), "{error}");
+    }
+}
+
+#[test]
+fn contour_choices_stay_bounded_and_report_overflow() {
+    use cut_planning::two_d::cnc::{Contour, plan_contours};
+    let mut m = machine(1.);
+    m.tools = [60., 600.].map(|f| Tool { feed_per_minute: f, clearance: 0 }).to_vec();
+    let square = |i: u32, tools: Vec<usize>| {
+        let (x, y) = (i % 25 * 10, i / 25 * 10);
+        Contour {
+            points: vec![[x, y], [x + 5, y], [x + 5, y + 5], [x, y + 5]],
+            closed: true,
+            tools,
+            ..Default::default()
+        }
+    };
+    // Too many completed sets, too much work per set, and too many paths to
+    // solve exactly or to start from a second tool assignment.
+    for (count, tools) in [(14, vec![0]), (20, vec![0, 1]), (600, vec![1, 0])] {
+        let paths: Vec<_> = (0..count).map(|i| square(i, tools.clone())).collect();
+        let plan = plan_contours(&m, &paths, Default::default()).expect("contours");
+        let fixed: Vec<_> = plan.paths.iter().map(|p| p.operation.clone()).collect();
+        assert_eq!(plan.route.order.len(), count as usize);
+        assert!(
+            plan.route.total_seconds <= plan_route(&m, &fixed).expect("route").total_seconds + 1e-6
+        );
+    }
+    m.change_seconds = f64::MAX;
+    let alternating = [square(0, vec![0]), square(1, vec![1]), square(2, vec![0])];
+    let mut chained = alternating.to_vec();
+    chained[1].after = vec![0];
+    chained[2].after = vec![1];
+    assert!(plan_contours(&m, &alternating, Default::default()).is_ok(), "one change is finite");
+    assert_eq!(
+        plan_contours(&m, &chained, Default::default()).expect_err("two changes overflow"),
+        CncError::InvalidParameter("total time overflow")
+    );
 }

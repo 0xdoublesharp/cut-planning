@@ -178,10 +178,12 @@ pub fn check(bytes: &[u8]) {
         max_layouts: 2,
         ..Default::default()
     };
-    if let Ok(plan) = solve_workshop(&wp, TwoDOptions::default(), &workshop_opts) {
-        assert!(plan.steps.len() >= plan.pass_lower_bound);
-        assert_eq!(plan.steps.len(), plan.best.plan.counts.cuts);
-    }
+    // Every copy fits its own sheet, so the default rack and stops always allow a plan.
+    let plan = solve_workshop(&wp, TwoDOptions::default(), &workshop_opts).expect("cuttable order");
+    assert!(plan.steps.len() >= plan.pass_lower_bound);
+    assert_eq!(plan.steps.len(), plan.best.plan.counts.cuts);
+    assert!(plan.peak_open_sheets <= workshop_opts.max_open_sheets);
+    assert!(plan.peak_staged_pieces <= workshop_opts.max_staged_pieces);
 
     let mat = Material { grade: "ply".into(), thickness: 18, grain: Grain::None };
     let order = InventoryOrder {
@@ -191,14 +193,15 @@ pub fn check(bytes: &[u8]) {
         next_id: 1,
         forecast: Default::default(),
     };
-    if let Ok(inv) = solve_with_inventory(&p, &order, &workshop_opts) {
-        let mut seen = BTreeSet::new();
-        for r in &inv.available {
-            assert!(seen.insert(r.id) && r.id < inv.next_id);
-        }
-        for &id in &inv.consumed {
-            assert!(!seen.contains(&id));
-        }
+    let inv = solve_with_inventory(&p, &order, &workshop_opts).expect("fresh stock suffices");
+    let bought = solve_workshop(&p, TwoDOptions::default(), &workshop_opts).expect("fresh stock");
+    assert!(inv.workshop.best.solution.total_cost <= bought.best.solution.total_cost);
+    let mut seen = BTreeSet::new();
+    for r in &inv.available {
+        assert!(seen.insert(r.id) && r.id < inv.next_id);
+    }
+    for &id in &inv.consumed {
+        assert!(!seen.contains(&id));
     }
 
     // Exercise profiled routing (acceleration + initial mounted tool) and contour planning.

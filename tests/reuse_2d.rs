@@ -731,3 +731,138 @@ fn permuting_sheets_preserves_a_fractional_reuse_budget() {
         );
     }
 }
+
+// Owning remnants must never make an order fail or cost more than buying stock.
+#[test]
+fn remnants_never_break_an_order_or_raise_its_price() {
+    use cut_planning::two_d::saw_plan::{WorkshopOptions, solve_workshop};
+    type Parts<'a> = &'a [(u32, u32, usize, bool)];
+    type Case<'a> =
+        (u32, &'a [(u32, u32, f64, Option<usize>, bool)], Parts<'a>, &'a [(u32, u32)], usize);
+    let cases: [Case<'_>; 5] = [
+        // The rack holds two pieces. Remnants used to fill the shortlist.
+        (
+            2,
+            &[(174, 193, 9., None, true), (68, 113, 0., None, true)],
+            &[(20, 33, 5, true), (14, 57, 2, true), (43, 31, 5, true), (11, 39, 2, false)],
+            &[(111, 96), (82, 55), (15, 85)],
+            2,
+        ),
+        // No packed layout with these remnants could be sawn.
+        (
+            4,
+            &[(122, 113, 18., None, false)],
+            &[(12, 31, 1, true), (55, 60, 1, true), (25, 33, 4, false), (21, 9, 1, true)],
+            &[(42, 27), (70, 77), (44, 9), (45, 41)],
+            512,
+        ),
+        (
+            4,
+            &[(69, 182, 8., None, true)],
+            &[(43, 57, 5, true)],
+            &[(130, 119), (47, 60), (57, 51)],
+            3,
+        ),
+        // The mixed shortlist bought the larger sheet.
+        (
+            4,
+            &[(97, 159, 12., Some(1), false), (145, 74, 3., None, false)],
+            &[(48, 15, 3, false), (41, 37, 2, false), (41, 49, 3, true), (19, 40, 1, false)],
+            &[(124, 52), (43, 77), (86, 43), (40, 40)],
+            512,
+        ),
+        (
+            0,
+            &[(127, 93, 15., None, false), (60, 173, 7., None, false)],
+            &[(33, 17, 2, true), (43, 35, 3, false), (20, 56, 1, false), (55, 46, 4, false)],
+            &[(87, 80), (22, 68)],
+            512,
+        ),
+    ];
+    for (kerf, stock, parts, remnants, max_staged_pieces) in cases {
+        let problem = TwoDProblem {
+            sheets: stock
+                .iter()
+                .enumerate()
+                .map(|(i, &(width, height, cost, quantity, edge_kerf_relief))| Sheet2D {
+                    name: format!("F{i}"),
+                    width,
+                    height,
+                    cost,
+                    quantity,
+                    kerf,
+                    edge_kerf_relief,
+                })
+                .collect(),
+            demands: parts
+                .iter()
+                .enumerate()
+                .map(|(i, &(width, height, quantity, can_rotate))| RectDemand2D {
+                    name: format!("p{i}"),
+                    width,
+                    height,
+                    quantity,
+                    can_rotate,
+                })
+                .collect(),
+        };
+        let material = Material { grade: "ply".into(), thickness: 18, grain: Grain::None };
+        let inventory = InventoryOrder {
+            material: material.clone(),
+            kerf,
+            available: (1..)
+                .zip(remnants)
+                .map(|(id, &(width, height))| Remnant {
+                    id,
+                    material: material.clone(),
+                    width,
+                    height,
+                })
+                .collect(),
+            next_id: 100,
+            forecast: Default::default(),
+        };
+        let mut options =
+            WorkshopOptions { max_staged_pieces, max_layouts: 4, ..Default::default() };
+        options.saw.search.max_states = 200;
+        options.saw.search.beam_width = 4;
+        let bought = solve_workshop(&problem, Default::default(), &options).expect("fresh stock");
+        let plan = solve_with_inventory(&problem, &inventory, &options).expect("with remnants");
+        assert!(plan.workshop.best.solution.total_cost <= bought.best.solution.total_cost);
+        assert_eq!(
+            plan.consumed.len()
+                + plan
+                    .workshop
+                    .best
+                    .stock_indices
+                    .iter()
+                    .filter(|&&i| i < problem.sheets.len())
+                    .count(),
+            plan.workshop.best.solution.sheet_count
+        );
+    }
+}
+
+#[test]
+fn a_sheet_ceiling_that_rules_out_remnants_still_allows_fresh_stock() {
+    use cut_planning::two_d::saw_plan::WorkshopOptions;
+    let mut problem = job(20, 10, 10, 10, 0).problem;
+    problem.sheets[0].quantity = None;
+    problem.demands[0].quantity = 2;
+    let material = Material { grade: "ply".into(), thickness: 18, grain: Grain::None };
+    let remnant = |id| Remnant { id, material: material.clone(), width: 10, height: 10 };
+    let order = InventoryOrder {
+        material: material.clone(),
+        kerf: 0,
+        available: vec![remnant(1), remnant(2)],
+        next_id: 3,
+        forecast: Default::default(),
+    };
+    let mut options = WorkshopOptions::default();
+    let free = solve_with_inventory(&problem, &order, &options).expect("two remnants");
+    assert_eq!(free.consumed, [1, 2]);
+    options.limits.max_sheet_count = Some(1);
+    let bought = solve_with_inventory(&problem, &order, &options).expect("one fresh sheet");
+    assert!(bought.consumed.is_empty());
+    assert_eq!(bought.workshop.best.stock_indices, [0]);
+}

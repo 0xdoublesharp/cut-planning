@@ -32,7 +32,7 @@ When edge relief is enabled, a blade may extend beyond the current workpiece, wi
 
 Nonintrusive cuts can still leave an untrimmable margin when full kerf clearance is required. Baseline construction backtracks over these choices. A 13×12 sheet with kerf 2 and 4×4 parts at (0,0) and (7,6), for example, requires avoiding a vertical-first cut that strands a one-unit margin.
 
-Rust failures use the separate, non-exhaustive `SawPlanError2D`: invalid problem, options, mapping, geometry, non-guillotine layout, or baseline construction limit. Bindings throw an exception with the error message. `NonGuillotine` means the physical boundary-cut model could not finish that sheet. `NoLayout` means stop limits or workshop constraints prevented any valid schedule (unblocked non-guillotine geometry still reports `NonGuillotine` even when non-binding stop limits are set). `BaselineLimit` means construction ran out of effort before obtaining a valid incumbent; it is not proof of infeasibility.
+Rust failures use the separate, non-exhaustive `SawPlanError2D`: invalid problem, options, mapping, geometry, non-guillotine layout, or baseline construction limit. Bindings throw an exception with the error message. `NonGuillotine` means the physical boundary-cut model could not finish that sheet. `NoLayout` means the search found no schedule within the stop limits or workshop constraints (unblocked non-guillotine geometry still reports `NonGuillotine` even when non-binding stop limits are set). When the ordinary orders overflow a small rack, the planner replays the baseline cuts in the order that needs the fewest staged pieces before giving up. `BaselineLimit` means construction ran out of effort before obtaining a valid incumbent; it is not proof of infeasibility.
 
 ## Objectives and search
 
@@ -46,7 +46,7 @@ The deterministic algorithm:
 
 1. Construct a valid baseline with piece-wise iterative depth-first backtracking over full-span cuts at finished boundaries, pruning sub-kerf margins when edge kerf relief is disabled and memoizing infeasible rectangles per sheet so failure in one sibling never re-explores alternative trees for a completed sibling. Score both retained reference edges without constructing successors, then try each geometric split lazily using its cheaper edge. Reference-edge choice affects effort but cannot change decomposition feasibility. Process sheets in input order.
 2. Reschedule the baseline tree's ready operations using actual incremental effort, allowing cross-sheet choices only when batching is enabled. Reconstruct only its known cuts and construct a successor only for the selected move. When budget allows and a sheet has outer waste margins around multiple parts, a second baseline construction pass prioritizing outer trims is also scheduled against the remaining optimization budget.
-3. Run a beam search over ready workpieces, alternative decompositions and both reference edges (with canonical dominance pruning in sequential mode). Keep the best completed schedule under the selected objective's full tie-breaking rules.
+3. Run a beam search over ready workpieces, alternative decompositions and both reference edges (with canonical dominance pruning in sequential mode). When repeating the cost of a level for every remaining cut would exhaust the evaluation budget, narrow the beam so that it can still finish complete schedules. `beam_width` is the upper limit. Keep the best completed schedule under the selected objective's full tie-breaking rules.
 
 The baseline remains an incumbent. For weighted effort, the result's score cannot exceed `baseline_effort_score`. For the other objectives, the guarantee is lexicographic: a lower primary count may legitimately have higher effort. Abandoned partial states never replace a completed schedule.
 
@@ -68,7 +68,11 @@ Render cut bands and segments directly. Do not run the legacy phantom-gap filter
 
 `solve_saw` (JavaScript `solveSaw`) compares through-cut candidates against
 the sheet, waste and material limits. Its ranking uses the same saw objective
-as scheduling a single layout. For supplied geometry,
+as scheduling a single layout. A packed layout can leave a strip narrower than
+the blade, or hang a part over a relieved edge, and no saw can cut either one.
+If that rules out every candidate, `solve_saw` and `solve_workshop` build
+layouts directly from saw cuts, within the same limits. Those report the
+algorithm `sawn_guillotine` and may use more stock. For supplied geometry,
 `evaluate_saw_layouts` (JavaScript `evaluateSawLayouts`) recomputes source
 names and material metrics and returns the schedule in that canonical order.
 Use `cargo run --example saw_planner --locked` for a runnable example.
